@@ -86,6 +86,9 @@ const escuelaRoutes = require('./routes/escuelaRoutes');
 // 📋 Módulo: Control de Entrenamiento de Tripulantes
 const trainingRoutes = require('./routes/trainingRoutes');
 
+// 🛒 Módulo: Comisión de Recepción de Efectos (CRE-A / CRE-B)
+const creRoutes = require('./routes/creRoutes');
+
 // --- 6. DEFINICIÓN DE RUTAS API ---
 
 app.get('/api/ping', (req, res) => {
@@ -119,6 +122,9 @@ app.use('/api/escuela', escuelaRoutes);
 // Inyección de la ruta operativa para Entrenamiento de Tripulantes
 app.use('/api/training', trainingRoutes);
 
+// Inyección de la ruta operativa para Módulo CRE (CRE-A y CRE-B)
+app.use('/api/cre', creRoutes);
+
 app.use((req, res) => {
     res.status(404).json({
         success: false,
@@ -151,6 +157,13 @@ server.listen(PORT, HOST, () => {
         console.log("📋 Módulo de Control de Entrenamiento cargado correctamente.");
     } else {
         console.warn("⚠️ Advertencia: El módulo de Control de Entrenamiento falló al inicializarse.");
+    }
+
+    // Verificación de carga de rutas de CRE
+    if (creRoutes) {
+        console.log("🛒 Módulo CRE (CRE-A / CRE-B) cargado correctamente.");
+    } else {
+        console.warn("⚠️ Advertencia: El módulo CRE falló al inicializarse.");
     }
 });
 

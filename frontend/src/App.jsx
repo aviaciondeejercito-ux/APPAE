@@ -23,6 +23,7 @@ import DashboardNovedades from './components/DashboardNovedades';
 import F16Page from './pages/F16';
 import ProgramaMantenimiento from './pages/ProgramaMantenimiento';
 import VencimientosPilotos from './pages/VencimientosPilotos'; 
+import CrePage from './pages/CrePage'; // 🛒 Módulo CRE (CRE-A / CRE-B)
 
 import DashboardVuelos from './pages/DashboardVuelos';
 
@@ -192,7 +193,8 @@ function App() {
     const puedeVerAlertas = !esOTO && !esDirector && !esBoss;
     const puedeVerF16 = esAdmin || esOfTecnica; 
     const puedeVerProgMantenimiento = esAdmin || esOfTecnica;
-    const puedeVerECAE = esAdmin 
+    const puedeVerECAE = esAdmin;
+    const puedeVerCre = true; // Acceso protegido internamente por PIN numérico (CRE-A / CRE-B)
     const puedeVerGrupoOperaciones = puedeVerTripulantes || puedeVerEbm || puedeVerVuelos || puedeVerDashboardVuelos || puedeVerVencimientosPilotos || puedeVerEntrenamiento;
     const puedeVerGrupoOfTecnica = puedeVerF13 || puedeVerF16 || puedeVerProgMantenimiento;
     const puedeVerGrupoOTO = puedeVerStats || puedeVerOpEnDesarrollo;
@@ -201,7 +203,7 @@ function App() {
         'mapa', 'estado', 'tripulantes', 'vencimientosPilotos', 'entrenamientoCarga', 'entrenamientoDashboard', 
         'planeamiento', 'admin', 'stats', 'despacho', 'vuelos', 'ebm', 'f13', 'reportes', 'f16', 'progMantenimiento',
         'gestionAlumnos', 'cargaInstruccion', 'dashboardEscuela', 'fichaAlumno', 'gestorPatrones',
-        'dashboardVuelos'
+        'dashboardVuelos', 'cre'
     ].includes(view);
 
     return (
@@ -423,6 +425,13 @@ function App() {
                                 >📊 Reportes Mant</button>
                             )}
 
+                            {puedeVerCre && (
+                                <button 
+                                    onClick={() => setView('cre')} 
+                                    style={{...styles.btnNav, backgroundColor: view === 'cre' ? '#1e3799' : '#4a69bd'}}
+                                >🛒 CRE</button>
+                            )}
+
                             {puedeVerUsuarios && (
                                 <button 
                                     onClick={() => setView('admin')} 
@@ -469,6 +478,7 @@ function App() {
                             case 'estado': return puedeVerEstadoAeronaves ? <EstadoAeronaves /> : <CalendarPage />;
                             case 'f16': return puedeVerF16 ? <F16Page /> : <CalendarPage />;
                             case 'progMantenimiento': return puedeVerProgMantenimiento ? <ProgramaMantenimiento /> : <CalendarPage />;
+                            case 'cre': return puedeVerCre ? <CrePage /> : <CalendarPage />;
                             default: return <CalendarPage />;
                         }
                     })()
