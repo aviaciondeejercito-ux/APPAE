@@ -41,6 +41,11 @@ const ProcesoCreSchema = new mongoose.Schema({
         required: [true, 'El Número de Proceso es obligatorio'],
         trim: true
     },
+    tipoDocumento: {
+        type: String,
+        enum: ['OC', 'OCA'],
+        default: 'OC'
+    },
     nroOrdenCompra: {
         type: String,
         trim: true,
@@ -81,7 +86,11 @@ const ProcesoCreSchema = new mongoose.Schema({
         default: () => ({})
     },
 
-    // --- 3. PLAZOS Y ALERTAS DE VENCIMIENTO ---
+    // --- 3. PLAZOS, PRÓRROGA Y ALERTAS DE VENCIMIENTO ---
+    fechaPerfeccionamiento: {
+        type: Date,
+        default: null
+    },
     fechaInicioContrato: {
         type: Date,
         default: null
@@ -89,6 +98,10 @@ const ProcesoCreSchema = new mongoose.Schema({
     diasDuracion: {
         type: Number,
         default: null
+    },
+    prorrogaDias: {
+        type: Number,
+        default: 0
     },
     tipoDias: {
         type: String,

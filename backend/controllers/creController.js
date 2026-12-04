@@ -7,33 +7,44 @@ const PINS_COMISION = {
 };
 
 /**
- * Helper: Calcula la fecha de vencimiento (días corridos o hábiles) y alertas
+ * Helper: Verifica si un documento (texto o enlace a Drive) tiene información cargada
+ */
+const tieneDocCargado = (doc) => {
+    if (!doc) return false;
+    return Boolean((doc.detalle && String(doc.detalle).trim()) || (doc.linkDrive && String(doc.linkDrive).trim()));
+};
+
+/**
+ * Helper: Calcula la fecha de vencimiento (días corridos o hábiles, incluyendo prórroga) y alertas
  */
 const calcularMetricasProceso = (procesoDoc) => {
     const p = procesoDoc.toObject ? procesoDoc.toObject() : { ...procesoDoc };
 
-  // 1. Resumen de Renglones
+    // 1. Resumen de Renglones
     const totalRenglones = Array.isArray(p.renglones) ? p.renglones.length : 0;
     const renglonesIngresados = totalRenglones > 0
         ? p.renglones.filter(r => r.ingresado || (r.cantidad > 0 && Number(r.cantidadIngresada || 0) >= Number(r.cantidad))).length
         : 0;
     const renglonesPendientes = totalRenglones - renglonesIngresados;
 
-    // 2. Cálculo de Vencimiento y Días Restantes
+    // 2. Cálculo de Vencimiento (sumando prórroga) y Días Restantes
     let fechaVencimiento = null;
     let diasRestantes = null;
     let nivelAlerta = 'SIN_PLAZO'; // SIN_PLAZO | VERDE | AMARILLO | ROJO | VENCIDO | CERRADO
 
-    if (p.estadoProceso === 'CERRADO') {
-        nivelAlerta = 'CERRADO';
-    } else if (p.fechaInicioContrato && p.diasDuracion !== null && p.diasDuracion !== undefined) {
-        const inicio = new Date(p.fechaInicioContrato);
-        const duracion = Number(p.diasDuracion);
+    const fechaBase = p.fechaInicioContrato || p.fechaPerfeccionamiento;
+    const prorroga = Number(p.prorrogaDias || 0);
+    const duracionTotal = (p.diasDuracion !== null && p.diasDuracion !== undefined && p.diasDuracion !== '')
+        ? Number(p.diasDuracion) + prorroga
+        : null;
+
+    if (fechaBase && duracionTotal !== null) {
+        const inicio = new Date(fechaBase);
         const venc = new Date(inicio);
 
         if (p.tipoDias === 'HABILES') {
             let agregados = 0;
-            while (agregados < duracion) {
+            while (agregados < duracionTotal) {
                 venc.setDate(venc.getDate() + 1);
                 const diaSemana = venc.getDay(); // 0 = Domingo, 6 = Sábado
                 if (diaSemana !== 0 && diaSemana !== 6) {
@@ -42,7 +53,7 @@ const calcularMetricasProceso = (procesoDoc) => {
             }
         } else {
             // Días corridos
-            venc.setDate(venc.getDate() + duracion);
+            venc.setDate(venc.getDate() + duracionTotal);
         }
 
         fechaVencimiento = venc;
@@ -55,16 +66,87 @@ const calcularMetricasProceso = (procesoDoc) => {
         const diffMs = vencNormalizado - hoy;
         diasRestantes = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 
-        if (diasRestantes < 0) {
+        if (p.estadoProceso === 'CERRADO') {
+            nivelAlerta = 'CERRADO';
+        } else if (diasRestantes < 0) {
             nivelAlerta = 'VENCIDO';
-        } else if (diasRestantes <= 5) {
+        } else if (diasRestantes <= 7) {
             nivelAlerta = 'ROJO';
         } else if (diasRestantes <= 15) {
             nivelAlerta = 'AMARILLO';
         } else {
             nivelAlerta = 'VERDE';
         }
+    } else if (p.estadoProceso === 'CERRADO') {
+        nivelAlerta = 'CERRADO';
     }
+
+    // 3. Evaluación de Alertas Operativas
+    const tipoDoc = (p.tipoDocumento || 'OC').toUpperCase();
+    const tienePerfeccionamiento = Boolean(p.fechaPerfeccionamiento);
+    const tieneSpr = Boolean(p.nroSolicitudProvision && String(p.nroSolicitudProvision).trim());
+
+    const cierre = p.cierre || {};
+    const tieneActaIncumplimiento = tieneDocCargado(cierre.actaIncumplimiento);
+    const tieneNotifIncumplimiento = tieneDocCargado(cierre.notificacionIncumplimiento);
+    const tieneEmail = tieneDocCargado(cierre.comunicacionesEmail);
+    const tieneProrroga = prorroga > 0;
+    const tieneGde = tieneDocCargado(cierre.gde);
+
+    const tieneDocCierreBase =
+        tieneDocCargado(cierre.actaCre) ||
+        tieneDocCargado(cierre.remito) ||
+        tieneDocCargado(cierre.cap) ||
+        tieneDocCargado(cierre.planillaIngreso);
+
+    const alertas = [];
+
+    // Iniciado: OC no requiere SPR; OCA requiere SPR; siempre que esté puesta la fecha de perfeccionamiento
+    if (tienePerfeccionamiento && (tipoDoc === 'OC' || (tipoDoc === 'OCA' && tieneSpr))) {
+        alertas.push({ codigo: 'INICIADO', label: 'Iniciado', tono: 'verde' });
+    }
+
+    // Esperando SPR: OCA sin fecha de perfeccionamiento ni SPR
+    if (tipoDoc === 'OCA' && !tienePerfeccionamiento && !tieneSpr) {
+        alertas.push({ codigo: 'ESPERANDO_SPR', label: 'Esperando SPR', tono: 'amarillo' });
+    }
+
+    // Enviar Email: cuando falten 7 días o menos para que termine el tiempo
+    if (diasRestantes !== null && diasRestantes <= 7 && diasRestantes >= 0 && p.estadoProceso !== 'CERRADO') {
+        alertas.push({ codigo: 'ENVIAR_EMAIL', label: 'Enviar Email', tono: 'naranja' });
+    }
+
+    // Continúa con intimación: si se avisó por email y se le dio prórroga
+    if (tieneEmail && tieneProrroga) {
+        alertas.push({ codigo: 'CONTINUA_INTIMACION', label: 'Continúa con intimación', tono: 'rojo' });
+    }
+
+    // Incompleto: cuando haya renglones sin ingresar
+    if (renglonesPendientes > 0) {
+        alertas.push({ codigo: 'INCOMPLETO', label: 'Incompleto', tono: 'amarillo' });
+    }
+
+    // A Espera de finalizar: documentación/renglones listos y esperando elevación del GDE
+    if (tieneDocCierreBase && renglonesPendientes === 0 && !tieneGde) {
+        alertas.push({ codigo: 'ESPERA_FINALIZAR', label: 'A Espera de finalizar', tono: 'azul' });
+    }
+
+    // Completo: todo cargado (incluyendo GDE y renglones completos)
+    if (tieneGde && renglonesPendientes === 0 && totalRenglones > 0) {
+        alertas.push({ codigo: 'COMPLETO', label: 'Completo', tono: 'verde_fuerte' });
+    }
+
+    // Notificación de Incumplimiento
+    if (tieneNotifIncumplimiento) {
+        alertas.push({ codigo: 'NOTIF_INCUMPLIMIENTO', label: 'Notificación de Incumplimiento', tono: 'rojo' });
+    }
+
+    // Incumplimiento: cuando esté cargada el Acta de Incumplimiento
+    if (tieneActaIncumplimiento) {
+        alertas.push({ codigo: 'INCUMPLIMIENTO', label: 'Incumplimiento', tono: 'rojo_fuerte' });
+    }
+
+    const alertaPrincipal = alertas.length > 0 ? alertas[alertas.length - 1] : null;
 
     return {
         ...p,
@@ -74,7 +156,9 @@ const calcularMetricasProceso = (procesoDoc) => {
             renglonesPendientes,
             fechaVencimiento,
             diasRestantes,
-            nivelAlerta
+            nivelAlerta,
+            alertas,
+            alertaPrincipal
         }
     };
 };
@@ -180,7 +264,6 @@ exports.actualizarProcesoCre = async (req, res) => {
             return res.status(400).json({ message: 'Comisión no válida.' });
         }
 
-        // Aseguramos que no se pueda cambiar la comisión de un proceso hacia la otra CRE
         const datosActualizar = { ...req.body };
         delete datosActualizar.comision;
         delete datosActualizar._id;

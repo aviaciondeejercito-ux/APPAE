@@ -3,6 +3,7 @@ import API from '../services/api';
 
 const ESTADO_INICIAL_FORM = {
     nroProceso: '',
+    tipoDocumento: 'OC',
     nroOrdenCompra: '',
     nroSolicitudProvision: '',
     nroExpediente: '',
@@ -11,8 +12,10 @@ const ESTADO_INICIAL_FORM = {
     especificacionesTecnicas: [],
     pliegoBasesCondiciones: { detalle: '', linkDrive: '' },
     resolucion: { detalle: '', linkDrive: '' },
+    fechaPerfeccionamiento: '',
     fechaInicioContrato: '',
     diasDuracion: '',
+    prorrogaDias: 0,
     tipoDias: 'CORRIDOS',
     renglones: [],
     estadoProceso: 'EN_CURSO',
@@ -120,6 +123,7 @@ const CrePage = () => {
         setProcesoEditandoId(proceso._id);
         setFormData({
             nroProceso: proceso.nroProceso || '',
+            tipoDocumento: proceso.tipoDocumento || 'OC',
             nroOrdenCompra: proceso.nroOrdenCompra || '',
             nroSolicitudProvision: proceso.nroSolicitudProvision || '',
             nroExpediente: proceso.nroExpediente || '',
@@ -128,8 +132,10 @@ const CrePage = () => {
             especificacionesTecnicas: proceso.especificacionesTecnicas || [],
             pliegoBasesCondiciones: proceso.pliegoBasesCondiciones || { detalle: '', linkDrive: '' },
             resolucion: proceso.resolucion || { detalle: '', linkDrive: '' },
+            fechaPerfeccionamiento: proceso.fechaPerfeccionamiento ? proceso.fechaPerfeccionamiento.substring(0, 10) : '',
             fechaInicioContrato: proceso.fechaInicioContrato ? proceso.fechaInicioContrato.substring(0, 10) : '',
             diasDuracion: proceso.diasDuracion !== null && proceso.diasDuracion !== undefined ? proceso.diasDuracion : '',
+            prorrogaDias: proceso.prorrogaDias !== null && proceso.prorrogaDias !== undefined ? proceso.prorrogaDias : 0,
             tipoDias: proceso.tipoDias || 'CORRIDOS',
             renglones: proceso.renglones || [],
             estadoProceso: proceso.estadoProceso || 'EN_CURSO',
@@ -162,8 +168,10 @@ const CrePage = () => {
             setGuardando(true);
             const payload = {
                 ...formData,
+                fechaPerfeccionamiento: formData.fechaPerfeccionamiento || null,
                 fechaInicioContrato: formData.fechaInicioContrato || null,
-                diasDuracion: formData.diasDuracion === '' ? null : Number(formData.diasDuracion)
+                diasDuracion: formData.diasDuracion === '' ? null : Number(formData.diasDuracion),
+                prorrogaDias: formData.prorrogaDias === '' ? 0 : Number(formData.prorrogaDias)
             };
 
             if (procesoEditandoId) {
@@ -434,9 +442,16 @@ const CrePage = () => {
                                 return (
                                     <tr key={p._id} style={styles.tr}>
                                         <td style={styles.td}>
-                                            <div style={{ fontWeight: 'bold', color: '#1b3a57', fontSize: '13px' }}>{p.nroProceso}</div>
+                                            <div style={{ fontWeight: 'bold', color: '#1b3a57', fontSize: '13px' }}>
+                                                {p.nroProceso} {p.tipoDocumento ? `(${p.tipoDocumento})` : ''}
+                                            </div>
                                             {p.nroOrdenCompra && <div style={styles.subDato}>OC: {p.nroOrdenCompra}</div>}
                                             {p.nroExpediente && <div style={styles.subDato}>Exp: {p.nroExpediente}</div>}
+                                            {Number(p.prorrogaDias || 0) > 0 && (
+                                                <div style={{ ...styles.subDato, color: '#b45309', fontWeight: 'bold' }}>
+                                                    Prórroga: +{p.prorrogaDias} días
+                                                </div>
+                                            )}
                                         </td>
 
                                         <td style={{ ...styles.td, maxWidth: '280px' }}>
@@ -473,6 +488,13 @@ const CrePage = () => {
 
                                         <td style={{ ...styles.td, textAlign: 'center' }}>
                                             {renderBadgeAlerta(m)}
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '5px', alignItems: 'center' }}>
+                                                {(m.alertas || []).map((al, idx) => (
+                                                    <span key={idx} style={styles.badgeAlertaExtra}>
+                                                        {al.label}
+                                                    </span>
+                                                ))}
+                                            </div>
                                             {m.fechaVencimiento && (
                                                 <div style={{ fontSize: '10px', color: '#64748b', marginTop: '4px' }}>
                                                     Vence: {new Date(m.fechaVencimiento).toLocaleDateString('es-AR')}
@@ -590,7 +612,7 @@ const CrePage = () => {
                                             />
                                         </div>
                                         <div>
-                                            <label style={styles.label}>Nro Solicitud de Provisión</label>
+                                            <label style={styles.label}>Nro Solicitud de Provisión (SPR)</label>
                                             <input
                                                 type="text"
                                                 value={formData.nroSolicitudProvision}
@@ -644,12 +666,32 @@ const CrePage = () => {
                                         />
                                     </div>
 
-                                    {/* PLAZOS */}
+                                    {/* PLAZOS, PERFECCIONAMIENTO Y PRÓRROGA */}
                                     <div style={styles.sectionBox}>
-                                        <div style={styles.sectionTitle}>⏱️ Plazo de Ejecución del Contrato</div>
+                                        <div style={styles.sectionTitle}>⏱️ Plazo de Ejecución, Perfeccionamiento y Prórroga</div>
                                         <div style={styles.grid3}>
                                             <div>
-                                                <label style={styles.label}>Fecha Inicio / Perfeccionamiento</label>
+                                                <label style={styles.label}>Tipo de Documento</label>
+                                                <select
+                                                    value={formData.tipoDocumento}
+                                                    onChange={(e) => setFormData({ ...formData, tipoDocumento: e.target.value })}
+                                                    style={styles.input}
+                                                >
+                                                    <option value="OC">OC (Orden de Compra)</option>
+                                                    <option value="OCA">OCA (Orden de Compra Abierta)</option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label style={styles.label}>Fecha de Perfeccionamiento</label>
+                                                <input
+                                                    type="date"
+                                                    value={formData.fechaPerfeccionamiento}
+                                                    onChange={(e) => setFormData({ ...formData, fechaPerfeccionamiento: e.target.value })}
+                                                    style={styles.input}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={styles.label}>Fecha Inicio Contrato</label>
                                                 <input
                                                     type="date"
                                                     value={formData.fechaInicioContrato}
@@ -657,6 +699,9 @@ const CrePage = () => {
                                                     style={styles.input}
                                                 />
                                             </div>
+                                        </div>
+
+                                        <div style={{ ...styles.grid3, marginTop: '10px' }}>
                                             <div>
                                                 <label style={styles.label}>Días que dura el contrato</label>
                                                 <input
@@ -665,6 +710,17 @@ const CrePage = () => {
                                                     placeholder="Ej: 30"
                                                     value={formData.diasDuracion}
                                                     onChange={(e) => setFormData({ ...formData, diasDuracion: e.target.value })}
+                                                    style={styles.input}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label style={styles.label}>Prórroga (días)</label>
+                                                <input
+                                                    type="number"
+                                                    min="0"
+                                                    placeholder="Ej: 10"
+                                                    value={formData.prorrogaDias}
+                                                    onChange={(e) => setFormData({ ...formData, prorrogaDias: e.target.value })}
                                                     style={styles.input}
                                                 />
                                             </div>
@@ -765,7 +821,6 @@ const CrePage = () => {
                                 </div>
                             )}
 
-                            {/* TAB 2: RENGLONES DEL CONTRATO */}
                             {/* TAB 2: RENGLONES DEL CONTRATO */}
                             {tabActiva === 'RENGLONES' && (
                                 <div>
@@ -992,6 +1047,7 @@ const styles = {
     badgeRojoFuerte: { backgroundColor: '#991b1b', color: 'white', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeAzul: { backgroundColor: '#dbeafe', color: '#1e40af', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeAlertaExtra: { backgroundColor: '#e2e8f0', color: '#0f172a', padding: '2px 7px', borderRadius: '4px', fontSize: '10px', fontWeight: 'bold' },
 
     /* BOTONES ACCION TABLA */
     btnAccionEditar: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
