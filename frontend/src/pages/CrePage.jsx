@@ -220,8 +220,10 @@ const CrePage = () => {
                 ...prev.renglones,
                 {
                     nroRenglon: String(prev.renglones.length + 1),
+                    alternativa: '',
+                    codigoItem: '',
                     descripcion: '',
-                    cantidadPedida: 1,
+                    cantidad: 1,
                     cantidadIngresada: 0,
                     ingresado: false,
                     observaciones: ''
@@ -233,8 +235,8 @@ const CrePage = () => {
     const actualizarRenglon = (idx, campo, valor) => {
         const copia = [...formData.renglones];
         copia[idx][campo] = valor;
-        if (campo === 'ingresado' && valor === true && copia[idx].cantidadIngresada === 0) {
-            copia[idx].cantidadIngresada = copia[idx].cantidadPedida;
+        if (campo === 'ingresado' && valor === true && Number(copia[idx].cantidadIngresada || 0) === 0) {
+            copia[idx].cantidadIngresada = Number(copia[idx].cantidad || 1);
         }
         setFormData(prev => ({ ...prev, renglones: copia }));
     };
@@ -764,6 +766,7 @@ const CrePage = () => {
                             )}
 
                             {/* TAB 2: RENGLONES DEL CONTRATO */}
+                            {/* TAB 2: RENGLONES DEL CONTRATO */}
                             {tabActiva === 'RENGLONES' && (
                                 <div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
@@ -780,41 +783,86 @@ const CrePage = () => {
                                             No hay renglones cargados aún. Presione "+ Agregar Renglón" para comenzar.
                                         </div>
                                     ) : (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                             {formData.renglones.map((r, idx) => (
-                                                <div key={idx} style={styles.renglonRow}>
-                                                    <input
-                                                        type="text"
-                                                        placeholder="N°"
-                                                        value={r.nroRenglon}
-                                                        onChange={(e) => actualizarRenglon(idx, 'nroRenglon', e.target.value)}
-                                                        style={{ ...styles.input, width: '55px', textAlign: 'center' }}
-                                                    />
-                                                    <input
-                                                        type="text"
-                                                        placeholder="Descripción del repuesto o servicio..."
-                                                        value={r.descripcion}
-                                                        onChange={(e) => actualizarRenglon(idx, 'descripcion', e.target.value)}
-                                                        style={{ ...styles.input, flex: 2 }}
-                                                    />
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        title="Cantidad Pedida"
-                                                        placeholder="Cant."
-                                                        value={r.cantidadPedida}
-                                                        onChange={(e) => actualizarRenglon(idx, 'cantidadPedida', Number(e.target.value))}
-                                                        style={{ ...styles.input, width: '70px' }}
-                                                    />
-                                                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                                <div key={idx} style={{ ...styles.renglonRow, flexWrap: 'wrap' }}>
+                                                    <div style={{ width: '75px' }}>
+                                                        <label style={styles.label}>Renglón</label>
                                                         <input
-                                                            type="checkbox"
-                                                            checked={!!r.ingresado}
-                                                            onChange={(e) => actualizarRenglon(idx, 'ingresado', e.target.checked)}
+                                                            type="text"
+                                                            placeholder="Ej: 1"
+                                                            value={r.nroRenglon || ''}
+                                                            onChange={(e) => actualizarRenglon(idx, 'nroRenglon', e.target.value)}
+                                                            style={{ ...styles.input, textAlign: 'center' }}
                                                         />
-                                                        Ingresado
-                                                    </label>
-                                                    <button type="button" onClick={() => eliminarRenglon(idx)} style={styles.btnMiniDel}>✕</button>
+                                                    </div>
+
+                                                    <div style={{ width: '95px' }}>
+                                                        <label style={styles.label}>Alternativa</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Ej: Base / Alt 1"
+                                                            value={r.alternativa || ''}
+                                                            onChange={(e) => actualizarRenglon(idx, 'alternativa', e.target.value)}
+                                                            style={styles.input}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{ width: '130px' }}>
+                                                        <label style={styles.label}>Código Ítem</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Código"
+                                                            value={r.codigoItem || ''}
+                                                            onChange={(e) => actualizarRenglon(idx, 'codigoItem', e.target.value)}
+                                                            style={styles.input}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{ flex: 2, minWidth: '180px' }}>
+                                                        <label style={styles.label}>Descripción</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Descripción del repuesto o servicio..."
+                                                            value={r.descripcion || ''}
+                                                            onChange={(e) => actualizarRenglon(idx, 'descripcion', e.target.value)}
+                                                            style={styles.input}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{ width: '85px' }}>
+                                                        <label style={styles.label}>Cantidad</label>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            value={r.cantidad ?? 1}
+                                                            onChange={(e) => actualizarRenglon(idx, 'cantidad', Number(e.target.value))}
+                                                            style={styles.input}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{ flex: 1.5, minWidth: '150px' }}>
+                                                        <label style={styles.label}>Observaciones</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Observaciones..."
+                                                            value={r.observaciones || ''}
+                                                            onChange={(e) => actualizarRenglon(idx, 'observaciones', e.target.value)}
+                                                            style={styles.input}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px' }}>
+                                                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={!!r.ingresado}
+                                                                onChange={(e) => actualizarRenglon(idx, 'ingresado', e.target.checked)}
+                                                            />
+                                                            Ingresado
+                                                        </label>
+                                                        <button type="button" onClick={() => eliminarRenglon(idx)} style={styles.btnMiniDel}>✕</button>
+                                                    </div>
                                                 </div>
                                             ))}
                                         </div>

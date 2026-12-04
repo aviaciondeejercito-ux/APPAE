@@ -12,10 +12,10 @@ const PINS_COMISION = {
 const calcularMetricasProceso = (procesoDoc) => {
     const p = procesoDoc.toObject ? procesoDoc.toObject() : { ...procesoDoc };
 
-    // 1. Resumen de Renglones
+  // 1. Resumen de Renglones
     const totalRenglones = Array.isArray(p.renglones) ? p.renglones.length : 0;
     const renglonesIngresados = totalRenglones > 0
-        ? p.renglones.filter(r => r.ingresado || (r.cantidadPedida > 0 && r.cantidadIngresada >= r.cantidadPedida)).length
+        ? p.renglones.filter(r => r.ingresado || (r.cantidad > 0 && Number(r.cantidadIngresada || 0) >= Number(r.cantidad))).length
         : 0;
     const renglonesPendientes = totalRenglones - renglonesIngresados;
 

@@ -16,8 +16,10 @@ const EspecificacionTecnicaSchema = new mongoose.Schema({
 // Sub-esquema para los Renglones del Contrato (repuestos, servicios, bienes)
 const RenglonCreSchema = new mongoose.Schema({
     nroRenglon: { type: String, trim: true, default: '' },
+    alternativa: { type: String, trim: true, default: '' },
+    codigoItem: { type: String, trim: true, default: '' },
     descripcion: { type: String, trim: true, default: '' },
-    cantidadPedida: { type: Number, default: 1 },
+    cantidad: { type: Number, default: 1 },
     cantidadIngresada: { type: Number, default: 0 },
     ingresado: { type: Boolean, default: false },
     observaciones: { type: String, trim: true, default: '' }
