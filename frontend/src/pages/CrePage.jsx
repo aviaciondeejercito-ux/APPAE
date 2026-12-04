@@ -1,6 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import API from '../services/api';
 
+const RUBROS_CIERRE = [
+    { key: 'actaCre', label: 'Acta CRE', grupo: 'CIERRE' },
+    { key: 'remito', label: 'Remito', grupo: 'CIERRE' },
+    { key: 'cap', label: 'CAP (Certificado de Recepción)', grupo: 'CIERRE' },
+    { key: 'planillaIngreso', label: 'Planilla de Ingreso', grupo: 'CIERRE' },
+    { key: 'gde', label: 'GDE (Elevación / Expediente)', grupo: 'CIERRE' },
+    { key: 'comunicacionesEmail', label: 'Comunicaciones por Email', grupo: 'CIERRE' },
+    { key: 'notificacionIncumplimiento', label: 'Notificación de Incumplimiento', grupo: 'INCUMPLIMIENTO' },
+    { key: 'actaIncumplimiento', label: 'Acta de Incumplimiento', grupo: 'INCUMPLIMIENTO' },
+    { key: 'elevacionIncumplimiento', label: 'Elevación de Incumplimiento', grupo: 'INCUMPLIMIENTO' }
+];
+
+const CIERRE_INICIAL = {
+    actaCre: [],
+    remito: [],
+    cap: [],
+    planillaIngreso: [],
+    gde: [],
+    comunicacionesEmail: [],
+    notificacionIncumplimiento: [],
+    actaIncumplimiento: [],
+    elevacionIncumplimiento: []
+};
+
 const ESTADO_INICIAL_FORM = {
     nroProceso: '',
     tipoDocumento: 'OC',
@@ -19,17 +43,25 @@ const ESTADO_INICIAL_FORM = {
     tipoDias: 'CORRIDOS',
     renglones: [],
     estadoProceso: 'EN_CURSO',
-    cierre: {
-        actaCre: { detalle: '', linkDrive: '' },
-        remito: { detalle: '', linkDrive: '' },
-        cap: { detalle: '', linkDrive: '' },
-        planillaIngreso: { detalle: '', linkDrive: '' },
-        gde: { detalle: '', linkDrive: '' },
-        comunicacionesEmail: { detalle: '', linkDrive: '' },
-        notificacionIncumplimiento: { detalle: '', linkDrive: '' },
-        actaIncumplimiento: { detalle: '', linkDrive: '' },
-        elevacionIncumplimiento: { detalle: '', linkDrive: '' }
+    cierre: { ...CIERRE_INICIAL }
+};
+
+const normalizarListaRubro = (valor) => {
+    if (Array.isArray(valor)) {
+        return valor.map(item => ({
+            detalle: item?.detalle || '',
+            linkDrive: item?.linkDrive || '',
+            fecha: item?.fecha ? String(item.fecha).substring(0, 10) : ''
+        }));
     }
+    if (valor && (valor.detalle || valor.linkDrive || valor.fecha)) {
+        return [{
+            detalle: valor.detalle || '',
+            linkDrive: valor.linkDrive || '',
+            fecha: valor.fecha ? String(valor.fecha).substring(0, 10) : ''
+        }];
+    }
+    return [];
 };
 
 const CrePage = () => {
@@ -121,6 +153,12 @@ const CrePage = () => {
 
     const abrirModalEditar = (proceso, tabInicial = 'GENERAL') => {
         setProcesoEditandoId(proceso._id);
+        const cierrePrevio = proceso.cierre || {};
+        const cierreNormalizado = {};
+        RUBROS_CIERRE.forEach(({ key }) => {
+            cierreNormalizado[key] = normalizarListaRubro(cierrePrevio[key]);
+        });
+
         setFormData({
             nroProceso: proceso.nroProceso || '',
             tipoDocumento: proceso.tipoDocumento || 'OC',
@@ -139,17 +177,7 @@ const CrePage = () => {
             tipoDias: proceso.tipoDias || 'CORRIDOS',
             renglones: proceso.renglones || [],
             estadoProceso: proceso.estadoProceso || 'EN_CURSO',
-            cierre: {
-                actaCre: proceso.cierre?.actaCre || { detalle: '', linkDrive: '' },
-                remito: proceso.cierre?.remito || { detalle: '', linkDrive: '' },
-                cap: proceso.cierre?.cap || { detalle: '', linkDrive: '' },
-                planillaIngreso: proceso.cierre?.planillaIngreso || { detalle: '', linkDrive: '' },
-                gde: proceso.cierre?.gde || { detalle: '', linkDrive: '' },
-                comunicacionesEmail: proceso.cierre?.comunicacionesEmail || { detalle: '', linkDrive: '' },
-                notificacionIncumplimiento: proceso.cierre?.notificacionIncumplimiento || { detalle: '', linkDrive: '' },
-                actaIncumplimiento: proceso.cierre?.actaIncumplimiento || { detalle: '', linkDrive: '' },
-                elevacionIncumplimiento: proceso.cierre?.elevacionIncumplimiento || { detalle: '', linkDrive: '' }
-            }
+            cierre: cierreNormalizado
         });
         setTabActiva(tabInicial);
         setModalAbierto(true);
@@ -166,12 +194,22 @@ const CrePage = () => {
 
         try {
             setGuardando(true);
+            const cierreLimpio = {};
+            RUBROS_CIERRE.forEach(({ key }) => {
+                cierreLimpio[key] = (formData.cierre[key] || []).map(item => ({
+                    detalle: item.detalle || '',
+                    linkDrive: item.linkDrive || '',
+                    fecha: item.fecha ? item.fecha : null
+                }));
+            });
+
             const payload = {
                 ...formData,
                 fechaPerfeccionamiento: formData.fechaPerfeccionamiento || null,
                 fechaInicioContrato: formData.fechaInicioContrato || null,
                 diasDuracion: formData.diasDuracion === '' ? null : Number(formData.diasDuracion),
-                prorrogaDias: formData.prorrogaDias === '' ? 0 : Number(formData.prorrogaDias)
+                prorrogaDias: formData.prorrogaDias === '' ? 0 : Number(formData.prorrogaDias),
+                cierre: cierreLimpio
             };
 
             if (procesoEditandoId) {
@@ -263,27 +301,62 @@ const CrePage = () => {
         }));
     };
 
-    const actualizarDocCierre = (campo, subcampo, valor) => {
+    const agregarEntradaRubro = (rubroKey) => {
         setFormData(prev => ({
             ...prev,
             cierre: {
                 ...prev.cierre,
-                [campo]: { ...prev.cierre[campo], [subcampo]: valor }
+                [rubroKey]: [
+                    ...(prev.cierre[rubroKey] || []),
+                    { fecha: '', detalle: '', linkDrive: '' }
+                ]
             }
         }));
     };
 
-    // --- RENDERIZADO DE BADGE DE ALERTA DE DÍAS ---
-    const renderBadgeAlerta = (metricas) => {
-        if (!metricas) return <span style={styles.badgeGris}>Sin plazo</span>;
-        const { nivelAlerta, diasRestantes } = metricas;
+    const actualizarEntradaRubro = (rubroKey, idx, campo, valor) => {
+        setFormData(prev => {
+            const listaActual = [...(prev.cierre[rubroKey] || [])];
+            listaActual[idx] = { ...listaActual[idx], [campo]: valor };
+            return {
+                ...prev,
+                cierre: {
+                    ...prev.cierre,
+                    [rubroKey]: listaActual
+                }
+            };
+        });
+    };
 
-        if (nivelAlerta === 'CERRADO') return <span style={styles.badgeAzul}>✔ CERRADO</span>;
-        if (nivelAlerta === 'SIN_PLAZO') return <span style={styles.badgeGris}>⏳ Sin plazo definido</span>;
-        if (nivelAlerta === 'VENCIDO') return <span style={styles.badgeRojoFuerte}>🚨 VENCIDO ({Math.abs(diasRestantes)} días)</span>;
-        if (nivelAlerta === 'ROJO') return <span style={styles.badgeRojo}>⚠️ Quedan {diasRestantes} días</span>;
-        if (nivelAlerta === 'AMARILLO') return <span style={styles.badgeAmarillo}>🕒 Quedan {diasRestantes} días</span>;
-        return <span style={styles.badgeVerde}>🟢 Quedan {diasRestantes} días</span>;
+    const eliminarEntradaRubro = (rubroKey, idx) => {
+        setFormData(prev => ({
+            ...prev,
+            cierre: {
+                ...prev.cierre,
+                [rubroKey]: (prev.cierre[rubroKey] || []).filter((_, i) => i !== idx)
+            }
+        }));
+    };
+
+    const getEstiloAlerta = (tono) => {
+        switch (tono) {
+            case 'rojo_fuerte':
+                return { backgroundColor: '#991b1b', color: 'white' };
+            case 'rojo':
+                return { backgroundColor: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5' };
+            case 'naranja':
+                return { backgroundColor: '#ffedd5', color: '#9a3412', border: '1px solid #fdba74' };
+            case 'amarillo':
+                return { backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' };
+            case 'azul':
+                return { backgroundColor: '#dbeafe', color: '#1e40af', border: '1px solid #93c5fd' };
+            case 'verde_fuerte':
+                return { backgroundColor: '#166534', color: 'white' };
+            case 'verde':
+                return { backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac' };
+            default:
+                return { backgroundColor: '#e2e8f0', color: '#334155' };
+        }
     };
 
     // =========================================================================
@@ -380,6 +453,69 @@ const CrePage = () => {
         );
     });
 
+    const renderBloqueRubros = (grupoFiltro) =>
+        RUBROS_CIERRE.filter(r => r.grupo === grupoFiltro).map(({ key, label }) => {
+            const entradas = formData.cierre[key] || [];
+            return (
+                <div key={key} style={{ marginBottom: '12px', paddingBottom: '10px', borderBottom: '1px dashed #cbd5e1' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 'bold', color: grupoFiltro === 'INCUMPLIMIENTO' ? '#7f1d1d' : '#334155' }}>
+                            {label} ({entradas.length})
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => agregarEntradaRubro(key)}
+                            style={styles.btnMiniAdd}
+                        >
+                            + Agregar {label.split(' ')[0]}
+                        </button>
+                    </div>
+
+                    {entradas.length === 0 ? (
+                        <div style={{ fontSize: '11px', color: '#94a3b8', fontStyle: 'italic' }}>
+                            Sin cargas registradas. Use "+ Agregar" para cargar una o más entradas.
+                        </div>
+                    ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            {entradas.map((item, idx) => (
+                                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '140px 1.2fr 1.2fr auto', gap: '8px', alignItems: 'center' }}>
+                                    <input
+                                        type="date"
+                                        title="Fecha de entrega / actuación"
+                                        value={item.fecha || ''}
+                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'fecha', e.target.value)}
+                                        style={styles.input}
+                                    />
+                                    <input
+                                        type="text"
+                                        placeholder="Texto / Nro / Observación..."
+                                        value={item.detalle || ''}
+                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'detalle', e.target.value)}
+                                        style={styles.input}
+                                    />
+                                    <input
+                                        type="url"
+                                        placeholder="Link Google Drive..."
+                                        value={item.linkDrive || ''}
+                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'linkDrive', e.target.value)}
+                                        style={styles.input}
+                                    />
+                                    <button
+                                        type="button"
+                                        onClick={() => eliminarEntradaRubro(key, idx)}
+                                        style={styles.btnMiniDel}
+                                        title="Quitar esta carga"
+                                    >
+                                        ✕
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        });
+
     // =========================================================================
     // VISTA 2: PANEL INTERNO DE LA COMISIÓN (CRE-A o CRE-B)
     // =========================================================================
@@ -431,7 +567,7 @@ const CrePage = () => {
                                 <th style={styles.th}>Nro Proceso / OC</th>
                                 <th style={styles.th}>Detalle del Proceso</th>
                                 <th style={styles.th}>Doc. Base (Drive)</th>
-                                <th style={{ ...styles.th, textAlign: 'center' }}>Alerta Plazo</th>
+                                <th style={{ ...styles.th, textAlign: 'center' }}>Alertas</th>
                                 <th style={{ ...styles.th, textAlign: 'center' }}>Renglones</th>
                                 <th style={{ ...styles.th, textAlign: 'center' }}>Acciones</th>
                             </tr>
@@ -439,6 +575,9 @@ const CrePage = () => {
                         <tbody>
                             {procesosFiltrados.map((p) => {
                                 const m = p.metricas || {};
+                                const alertas = m.alertas || [];
+                                const estaCompleto = alertas.some(a => a.codigo === 'COMPLETO');
+
                                 return (
                                     <tr key={p._id} style={styles.tr}>
                                         <td style={styles.td}>
@@ -487,16 +626,35 @@ const CrePage = () => {
                                         </td>
 
                                         <td style={{ ...styles.td, textAlign: 'center' }}>
-                                            {renderBadgeAlerta(m)}
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '5px', alignItems: 'center' }}>
-                                                {(m.alertas || []).map((al, idx) => (
-                                                    <span key={idx} style={styles.badgeAlertaExtra}>
-                                                        {al.label}
-                                                    </span>
-                                                ))}
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'center' }}>
+                                                {alertas.length === 0 ? (
+                                                    <span style={styles.badgeGris}>Sin alerta</span>
+                                                ) : (
+                                                    alertas.map((al, idx) => (
+                                                        <span
+                                                            key={idx}
+                                                            style={{
+                                                                padding: '3px 8px',
+                                                                borderRadius: '5px',
+                                                                fontSize: '10px',
+                                                                fontWeight: 'bold',
+                                                                ...getEstiloAlerta(al.tono)
+                                                            }}
+                                                        >
+                                                            {al.label}
+                                                        </span>
+                                                    ))
+                                                )}
                                             </div>
-                                            {m.fechaVencimiento && (
-                                                <div style={{ fontSize: '10px', color: '#64748b', marginTop: '4px' }}>
+
+                                            {!estaCompleto && m.diasRestantes !== null && m.diasRestantes !== undefined && (
+                                                <div style={{ fontSize: '10px', color: '#475569', marginTop: '5px', fontWeight: '600' }}>
+                                                    Restan: {m.diasRestantes} días
+                                                </div>
+                                            )}
+
+                                            {!estaCompleto && m.fechaVencimiento && (
+                                                <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
                                                     Vence: {new Date(m.fechaVencimiento).toLocaleDateString('es-AR')}
                                                 </div>
                                             )}
@@ -929,60 +1087,13 @@ const CrePage = () => {
                             {tabActiva === 'CIERRE' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                     <div style={styles.sectionBox}>
-                                        <div style={styles.sectionTitle}>📋 Documentación de Recepción, Elevación y Cierre</div>
-                                        {[
-                                            { key: 'actaCre', label: 'Acta CRE' },
-                                            { key: 'remito', label: 'Remito' },
-                                            { key: 'cap', label: 'CAP (Certificado de Recepción)' },
-                                            { key: 'planillaIngreso', label: 'Planilla de Ingreso' },
-                                            { key: 'gde', label: 'GDE (Nro Documento / Expediente)' },
-                                            { key: 'comunicacionesEmail', label: 'Comunicaciones por Email' }
-                                        ].map(({ key, label }) => (
-                                            <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr 1.2fr', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
-                                                <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#334155' }}>{label}:</span>
-                                                <input
-                                                    type="text"
-                                                    placeholder="Texto / Nro / Observación..."
-                                                    value={formData.cierre[key]?.detalle || ''}
-                                                    onChange={(e) => actualizarDocCierre(key, 'detalle', e.target.value)}
-                                                    style={styles.input}
-                                                />
-                                                <input
-                                                    type="url"
-                                                    placeholder="Link Google Drive..."
-                                                    value={formData.cierre[key]?.linkDrive || ''}
-                                                    onChange={(e) => actualizarDocCierre(key, 'linkDrive', e.target.value)}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                        ))}
+                                        <div style={styles.sectionTitle}>📋 Documentación de Recepción, Elevación y Cierre (Múltiples cargas por día)</div>
+                                        {renderBloqueRubros('CIERRE')}
                                     </div>
 
                                     <div style={{ ...styles.sectionBox, borderColor: '#fca5a5', backgroundColor: '#fef2f2' }}>
                                         <div style={{ ...styles.sectionTitle, color: '#991b1b' }}>⚠️ Gestión de Incumplimientos</div>
-                                        {[
-                                            { key: 'notificacionIncumplimiento', label: 'Notificación de Incumplimiento' },
-                                            { key: 'actaIncumplimiento', label: 'Acta de Incumplimiento' },
-                                            { key: 'elevacionIncumplimiento', label: 'Elevación de Incumplimiento' }
-                                        ].map(({ key, label }) => (
-                                            <div key={key} style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr 1.2fr', gap: '8px', alignItems: 'center', marginBottom: '8px' }}>
-                                                <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#7f1d1d' }}>{label}:</span>
-                                                <input
-                                                    type="text"
-                                                    placeholder="Detalle / Nro documento..."
-                                                    value={formData.cierre[key]?.detalle || ''}
-                                                    onChange={(e) => actualizarDocCierre(key, 'detalle', e.target.value)}
-                                                    style={styles.input}
-                                                />
-                                                <input
-                                                    type="url"
-                                                    placeholder="Link Google Drive..."
-                                                    value={formData.cierre[key]?.linkDrive || ''}
-                                                    onChange={(e) => actualizarDocCierre(key, 'linkDrive', e.target.value)}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                        ))}
+                                        {renderBloqueRubros('INCUMPLIMIENTO')}
                                     </div>
                                 </div>
                             )}
@@ -1043,11 +1154,7 @@ const styles = {
     /* BADGES ALERTA */
     badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeRojo: { backgroundColor: '#fee2e2', color: '#991b1b', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeRojoFuerte: { backgroundColor: '#991b1b', color: 'white', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeAzul: { backgroundColor: '#dbeafe', color: '#1e40af', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeAlertaExtra: { backgroundColor: '#e2e8f0', color: '#0f172a', padding: '2px 7px', borderRadius: '4px', fontSize: '10px', fontWeight: 'bold' },
 
     /* BOTONES ACCION TABLA */
     btnAccionEditar: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },

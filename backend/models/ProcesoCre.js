@@ -1,11 +1,11 @@
 const mongoose = require('mongoose');
 
-// Sub-esquema reutilizable para documentos con texto descriptivo + hipervínculo a Google Drive
-const DocumentoDriveSchema = new mongoose.Schema({
+// Sub-esquema para cada carga individual (permite múltiples remitos, actas, GDE, etc. en distintas fechas)
+const EntradaDocumentoDriveSchema = new mongoose.Schema({
     detalle: { type: String, trim: true, default: '' },
     linkDrive: { type: String, trim: true, default: '' },
-    fechaCarga: { type: Date }
-}, { _id: false });
+    fecha: { type: Date, default: null }
+});
 
 // Sub-esquema para Especificaciones Técnicas / Memorias Descriptivas (cantidad ilimitada)
 const EspecificacionTecnicaSchema = new mongoose.Schema({
@@ -78,11 +78,11 @@ const ProcesoCreSchema = new mongoose.Schema({
         default: []
     },
     pliegoBasesCondiciones: {
-        type: DocumentoDriveSchema,
+        type: EntradaDocumentoDriveSchema,
         default: () => ({})
     },
     resolucion: {
-        type: DocumentoDriveSchema,
+        type: EntradaDocumentoDriveSchema,
         default: () => ({})
     },
 
@@ -115,19 +115,19 @@ const ProcesoCreSchema = new mongoose.Schema({
         default: []
     },
 
-    // --- 5. ELEVACIÓN, CIERRE E INCUMPLIMIENTOS (TEXTO + LINK DRIVE) ---
+    // --- 5. ELEVACIÓN, CIERRE E INCUMPLIMIENTOS (MÚLTIPLES CARGAS PERMITIDAS) ---
     cierre: {
-        actaCre: { type: DocumentoDriveSchema, default: () => ({}) },
-        remito: { type: DocumentoDriveSchema, default: () => ({}) },
-        cap: { type: DocumentoDriveSchema, default: () => ({}) },
-        planillaIngreso: { type: DocumentoDriveSchema, default: () => ({}) },
-        gde: { type: DocumentoDriveSchema, default: () => ({}) },
-        comunicacionesEmail: { type: DocumentoDriveSchema, default: () => ({}) },
-        
+        actaCre: { type: [EntradaDocumentoDriveSchema], default: [] },
+        remito: { type: [EntradaDocumentoDriveSchema], default: [] },
+        cap: { type: [EntradaDocumentoDriveSchema], default: [] },
+        planillaIngreso: { type: [EntradaDocumentoDriveSchema], default: [] },
+        gde: { type: [EntradaDocumentoDriveSchema], default: [] },
+        comunicacionesEmail: { type: [EntradaDocumentoDriveSchema], default: [] },
+
         // Bloque específico de Incumplimientos
-        notificacionIncumplimiento: { type: DocumentoDriveSchema, default: () => ({}) },
-        actaIncumplimiento: { type: DocumentoDriveSchema, default: () => ({}) },
-        elevacionIncumplimiento: { type: DocumentoDriveSchema, default: () => ({}) }
+        notificacionIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] },
+        actaIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] },
+        elevacionIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] }
     },
 
     // --- 6. ESTADO GENERAL Y AUDITORÍA ---
@@ -142,7 +142,7 @@ const ProcesoCreSchema = new mongoose.Schema({
         default: null
     }
 }, {
-    timestamps: true // Guarda automáticamente createdAt y updatedAt
+    timestamps: true
 });
 
 // Índice compuesto para evitar duplicados del mismo Nro de Proceso dentro de una misma CRE
