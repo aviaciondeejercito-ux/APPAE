@@ -7,6 +7,24 @@ const PINS_COMISION = {
 };
 
 /**
+ * Helper: Parsea una fecha evitando desfases de zona horaria cuando viene en formato YYYY-MM-DD o ISO.
+ */
+const parsearFechaSegura = (valor) => {
+    if (!valor) return null;
+    if (valor instanceof Date) {
+        return Number.isNaN(valor.getTime()) ? null : new Date(valor.getTime());
+    }
+    const str = String(valor).trim();
+    const matchDia = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (matchDia) {
+        const d = new Date(`${matchDia[1]}T12:00:00`);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? null : d;
+};
+
+/**
  * Helper: Verifica si un rubro documental (arreglo de cargas o documento único)
  * tiene al menos un casillero de linkDrive lleno.
  */
@@ -60,14 +78,33 @@ const tieneAlgunaSprCargada = (oc) => {
 const calcularMetricasOrdenCompra = (ocDoc) => {
     const oc = ocDoc.toObject ? ocDoc.toObject() : { ...ocDoc };
 
-    // 1. Renglones de la OC / OCA
+    // 1. Renglones y cantidades de la OC / OCA
     const renglones = Array.isArray(oc.renglones) ? oc.renglones : [];
     const totalRenglones = renglones.length;
-    const renglonesIngresados = totalRenglones > 0
-        ? renglones.filter(
-            r => r.ingresado || (r.cantidad > 0 && Number(r.cantidadIngresada || 0) >= Number(r.cantidad))
-        ).length
-        : 0;
+
+    let renglonesIngresados = 0;
+    let renglonesParciales = 0;
+    let unidadesCitadas = 0;
+    let unidadesIngresadas = 0;
+
+    renglones.forEach(r => {
+        const cantTotal = Math.max(0, Number(r.cantidad ?? 0));
+        const cantIngRaw = Math.max(0, Number(r.cantidadIngresada ?? 0));
+        const estaCompleto = Boolean(r.ingresado) || (cantTotal > 0 && cantIngRaw >= cantTotal);
+        const cantIngEfectiva = estaCompleto
+            ? (cantIngRaw > 0 ? cantIngRaw : cantTotal)
+            : cantIngRaw;
+
+        unidadesCitadas += cantTotal;
+        unidadesIngresadas += cantIngEfectiva;
+
+        if (estaCompleto) {
+            renglonesIngresados++;
+        } else if (cantIngEfectiva > 0) {
+            renglonesParciales++;
+        }
+    });
+
     const renglonesPendientes = totalRenglones - renglonesIngresados;
     const renglonesCompletos = totalRenglones > 0 && renglonesPendientes === 0;
 
@@ -75,14 +112,13 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
     let fechaVencimiento = null;
     let diasRestantes = null;
 
-    const fechaBase = oc.fechaInicioContrato || oc.fechaPerfeccionamiento;
+    const fechaBase = parsearFechaSegura(oc.fechaInicioContrato) || parsearFechaSegura(oc.fechaPerfeccionamiento);
     const duracion = (oc.diasDuracion !== null && oc.diasDuracion !== undefined && oc.diasDuracion !== '')
         ? Number(oc.diasDuracion)
         : null;
 
-    if (fechaBase && duracion !== null) {
-        const inicio = new Date(fechaBase);
-        const venc = new Date(inicio);
+    if (fechaBase && duracion !== null && !Number.isNaN(duracion)) {
+        const venc = new Date(fechaBase.getTime());
 
         if (oc.tipoDias === 'HABILES') {
             let agregados = 0;
@@ -101,15 +137,16 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
     }
 
     // Si se cargó prórroga "hasta" una fecha, ese es el vencimiento vigente
-    const tieneFechaProrroga = Boolean(oc.fechaProrrogaHasta);
+    const fechaProrrogaParseada = parsearFechaSegura(oc.fechaProrrogaHasta);
+    const tieneFechaProrroga = Boolean(fechaProrrogaParseada);
     if (tieneFechaProrroga) {
-        fechaVencimiento = new Date(oc.fechaProrrogaHasta);
+        fechaVencimiento = fechaProrrogaParseada;
     }
 
     if (fechaVencimiento) {
         const hoy = new Date();
         hoy.setHours(0, 0, 0, 0);
-        const vencNormalizado = new Date(fechaVencimiento);
+        const vencNormalizado = new Date(fechaVencimiento.getTime());
         vencNormalizado.setHours(0, 0, 0, 0);
 
         const diffMs = vencNormalizado - hoy;
@@ -120,7 +157,7 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
 
     // 3. Condiciones de estado y alertas
     const tipoDoc = (oc.tipoDocumento || 'OC').toUpperCase();
-    const tienePerfeccionamiento = Boolean(oc.fechaPerfeccionamiento);
+    const tienePerfeccionamiento = Boolean(parsearFechaSegura(oc.fechaPerfeccionamiento));
     const tieneSpr = tieneAlgunaSprCargada(oc);
 
     const cierre = oc.cierre || {};
@@ -247,8 +284,11 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
         metricas: {
             totalRenglones,
             renglonesIngresados,
+            renglonesParciales,
             renglonesPendientes,
             renglonesCompletos,
+            unidadesCitadas,
+            unidadesIngresadas,
             totalSpr: Array.isArray(oc.solicitudesProvision) ? oc.solicitudesProvision.length : 0,
             tieneGde,
             tieneProrroga,
@@ -311,7 +351,10 @@ const calcularMetricasProceso = (procesoDoc) => {
 
     const totalRenglones = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.totalRenglones, 0);
     const renglonesIngresados = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesIngresados, 0);
+    const renglonesParciales = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesParciales, 0);
     const renglonesPendientes = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesPendientes, 0);
+    const unidadesCitadas = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.unidadesCitadas, 0);
+    const unidadesIngresadas = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.unidadesIngresadas, 0);
     const totalSpr = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.totalSpr, 0);
 
     const alertasConsolidado = [];
@@ -335,7 +378,10 @@ const calcularMetricasProceso = (procesoDoc) => {
             ordenesPendientes,
             totalRenglones,
             renglonesIngresados,
+            renglonesParciales,
             renglonesPendientes,
+            unidadesCitadas,
+            unidadesIngresadas,
             totalSpr,
             alertasConsolidado
         }

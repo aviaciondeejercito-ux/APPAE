@@ -115,6 +115,24 @@ const normalizarOrdenCompra = (oc) => {
             linkDrive: ''
         }] : []);
 
+    const renglonesNorm = (Array.isArray(oc?.renglones) ? oc.renglones : []).map(r => {
+        const cantTotal = Number(r?.cantidad ?? 0);
+        const cantIng = r?.cantidadIngresada !== undefined && r?.cantidadIngresada !== null
+            ? Number(r.cantidadIngresada)
+            : (r?.ingresado ? cantTotal : 0);
+        const completo = Boolean(r?.ingresado) || (cantTotal > 0 && cantIng >= cantTotal);
+        return {
+            nroRenglon: r?.nroRenglon || '',
+            alternativa: r?.alternativa || '',
+            codigoItem: r?.codigoItem || '',
+            descripcion: r?.descripcion || '',
+            cantidad: cantTotal,
+            cantidadIngresada: cantIng,
+            ingresado: completo,
+            observaciones: r?.observaciones || ''
+        };
+    });
+
     return {
         tipoDocumento: oc?.tipoDocumento || 'OC',
         nroOrdenCompra: oc?.nroOrdenCompra || '',
@@ -127,9 +145,24 @@ const normalizarOrdenCompra = (oc) => {
         fechaProrrogaHasta: oc?.fechaProrrogaHasta ? String(oc.fechaProrrogaHasta).substring(0, 10) : '',
         prorrogaDias: oc?.prorrogaDias !== null && oc?.prorrogaDias !== undefined ? oc.prorrogaDias : 0,
         tipoDias: oc?.tipoDias || 'CORRIDOS',
-        renglones: Array.isArray(oc?.renglones) ? oc.renglones : [],
+        renglones: renglonesNorm,
         cierre: cierreNormalizado
     };
+};
+
+const getEstadoRenglon = (r) => {
+    const cantTotal = Number(r?.cantidad ?? 0);
+    const cantIng = r?.ingresado
+        ? (Number(r?.cantidadIngresada ?? 0) > 0 ? Number(r.cantidadIngresada) : cantTotal)
+        : Number(r?.cantidadIngresada ?? 0);
+
+    if (Boolean(r?.ingresado) || (cantTotal > 0 && cantIng >= cantTotal)) {
+        return { estado: 'INGRESADO', cantTotal, cantIng };
+    }
+    if (cantIng > 0) {
+        return { estado: 'PARCIAL', cantTotal, cantIng };
+    }
+    return { estado: 'PENDIENTE', cantTotal, cantIng };
 };
 
 const describirAlerta = (al, om) => {
@@ -318,17 +351,10 @@ const CrePage = () => {
         const filasRenglonesHtml = renglones.length === 0
             ? '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:12px;">Sin renglones cargados en esta OC / OCA.</td></tr>'
             : renglones.map((r, idx) => {
-                const cantTotal = Number(r.cantidad ?? 0);
-                const cantIng = r.ingresado
-                    ? (Number(r.cantidadIngresada ?? 0) > 0 ? Number(r.cantidadIngresada) : cantTotal)
-                    : Number(r.cantidadIngresada ?? 0);
-                const estaRecibido = Boolean(r.ingresado) || (cantTotal > 0 && cantIng >= cantTotal);
-                const estadoRecepcion = estaRecibido
-                    ? 'INGRESADO'
-                    : (cantIng > 0 ? 'PARCIAL' : 'PENDIENTE');
-                const bgEstado = estaRecibido
+                const { estado: estadoRecepcion, cantTotal, cantIng } = getEstadoRenglon(r);
+                const bgEstado = estadoRecepcion === 'INGRESADO'
                     ? 'background:#dcfce7;color:#166534;'
-                    : (cantIng > 0 ? 'background:#fef3c7;color:#92400e;' : 'background:#fee2e2;color:#991b1b;');
+                    : (estadoRecepcion === 'PARCIAL' ? 'background:#fef3c7;color:#92400e;' : 'background:#fee2e2;color:#991b1b;');
 
                 return `
                     <tr>
@@ -560,9 +586,22 @@ const CrePage = () => {
                     linkDrive: s.linkDrive || ''
                 }));
 
+                const renglonesLimpios = (oc.renglones || []).map(r => {
+                    const cantTotal = Math.max(0, Number(r.cantidad ?? 0));
+                    const cantIng = Math.max(0, Number(r.cantidadIngresada ?? 0));
+                    const completo = Boolean(r.ingresado) || (cantTotal > 0 && cantIng >= cantTotal);
+                    return {
+                        ...r,
+                        cantidad: cantTotal,
+                        cantidadIngresada: completo && cantIng === 0 ? cantTotal : cantIng,
+                        ingresado: completo
+                    };
+                });
+
                 return {
                     ...oc,
                     solicitudesProvision: sprLimpias,
+                    renglones: renglonesLimpios,
                     fechaPerfeccionamiento: oc.fechaPerfeccionamiento || null,
                     fechaInicioContrato: oc.fechaInicioContrato || null,
                     diasDuracion: oc.diasDuracion === '' ? null : Number(oc.diasDuracion),
@@ -699,10 +738,32 @@ const CrePage = () => {
         setFormData(prev => {
             const lista = [...prev.ordenesCompra];
             const copia = [...(lista[ocIdx].renglones || [])];
-            copia[rIdx] = { ...copia[rIdx], [campo]: valor };
-            if (campo === 'ingresado' && valor === true && Number(copia[rIdx].cantidadIngresada || 0) === 0) {
-                copia[rIdx].cantidadIngresada = Number(copia[rIdx].cantidad || 1);
+            const actual = { ...copia[rIdx], [campo]: valor };
+
+            const cantTotal = Number(actual.cantidad ?? 0);
+            const cantIng = Number(actual.cantidadIngresada ?? 0);
+
+            if (campo === 'ingresado') {
+                if (valor === true && cantIng === 0 && cantTotal > 0) {
+                    actual.cantidadIngresada = cantTotal;
+                } else if (valor === false && cantIng >= cantTotal && cantTotal > 0) {
+                    actual.cantidadIngresada = 0;
+                }
             }
+
+            if (campo === 'cantidadIngresada') {
+                const nuevaIng = Math.max(0, Number(valor ?? 0));
+                actual.cantidadIngresada = nuevaIng;
+                actual.ingresado = cantTotal > 0 && nuevaIng >= cantTotal;
+            }
+
+            if (campo === 'cantidad') {
+                const nuevaCant = Math.max(0, Number(valor ?? 0));
+                actual.cantidad = nuevaCant;
+                actual.ingresado = nuevaCant > 0 && Number(actual.cantidadIngresada ?? 0) >= nuevaCant;
+            }
+
+            copia[rIdx] = actual;
             lista[ocIdx] = { ...lista[ocIdx], renglones: copia };
             return { ...prev, ordenesCompra: lista };
         });
@@ -1140,6 +1201,8 @@ const CrePage = () => {
                                                 const alertasOc = om.alertas || [];
                                                 const ocCompleta = !!om.estaCompleta;
                                                 const sprLista = oc.solicitudesProvision || [];
+                                                const renglonesOc = oc.renglones || [];
+                                                const renglonesParciales = renglonesOc.filter(r => getEstadoRenglon(r).estado === 'PARCIAL').length;
                                                 const tieneProrroga = Boolean(oc.fechaProrrogaHasta) || Number(oc.prorrogaDias || 0) > 0;
                                                 const claveItem = `${p._id || ''}__${oc._id || ocIdx}`;
 
@@ -1188,6 +1251,7 @@ const CrePage = () => {
                                                                         <span>
                                                                             Renglones: <strong>{om.renglonesIngresados}/{om.totalRenglones}</strong> ingresados
                                                                             {om.renglonesPendientes > 0 ? ` (${om.renglonesPendientes} pendientes)` : ' (Completos)'}
+                                                                            {renglonesParciales > 0 ? ` • ${renglonesParciales} con entrega parcial` : ''}
                                                                         </span>
                                                                     )}
                                                                     {!ocCompleta && om.diasRestantes !== null && om.diasRestantes !== undefined && (
@@ -1625,76 +1689,98 @@ const CrePage = () => {
                                                         </div>
                                                     ) : (
                                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                                            {(ocActual.renglones || []).map((r, rIdx) => (
-                                                                <div key={rIdx} style={{ ...styles.renglonRow, flexWrap: 'wrap' }}>
-                                                                    <div style={{ width: '70px' }}>
-                                                                        <label style={styles.label}>Renglón</label>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={r.nroRenglon || ''}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'nroRenglon', e.target.value)}
-                                                                            style={{ ...styles.input, textAlign: 'center' }}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ width: '90px' }}>
-                                                                        <label style={styles.label}>Alternativa</label>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={r.alternativa || ''}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'alternativa', e.target.value)}
-                                                                            style={styles.input}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ width: '120px' }}>
-                                                                        <label style={styles.label}>Código Ítem</label>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={r.codigoItem || ''}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'codigoItem', e.target.value)}
-                                                                            style={styles.input}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ flex: 2, minWidth: '160px' }}>
-                                                                        <label style={styles.label}>Descripción</label>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={r.descripcion || ''}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'descripcion', e.target.value)}
-                                                                            style={styles.input}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ width: '80px' }}>
-                                                                        <label style={styles.label}>Cantidad</label>
-                                                                        <input
-                                                                            type="number"
-                                                                            min="0"
-                                                                            value={r.cantidad ?? 1}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'cantidad', Number(e.target.value))}
-                                                                            style={styles.input}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ flex: 1.5, minWidth: '140px' }}>
-                                                                        <label style={styles.label}>Observaciones</label>
-                                                                        <input
-                                                                            type="text"
-                                                                            value={r.observaciones || ''}
-                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'observaciones', e.target.value)}
-                                                                            style={styles.input}
-                                                                        />
-                                                                    </div>
-                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px' }}>
-                                                                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                                            {(ocActual.renglones || []).map((r, rIdx) => {
+                                                                const estadoInfo = getEstadoRenglon(r);
+                                                                const pillStyle = estadoInfo.estado === 'INGRESADO'
+                                                                    ? { backgroundColor: '#dcfce7', color: '#166534' }
+                                                                    : (estadoInfo.estado === 'PARCIAL'
+                                                                        ? { backgroundColor: '#fef3c7', color: '#92400e' }
+                                                                        : { backgroundColor: '#fee2e2', color: '#991b1b' });
+
+                                                                return (
+                                                                    <div key={rIdx} style={{ ...styles.renglonRow, flexWrap: 'wrap' }}>
+                                                                        <div style={{ width: '68px' }}>
+                                                                            <label style={styles.label}>Renglón</label>
                                                                             <input
-                                                                                type="checkbox"
-                                                                                checked={!!r.ingresado}
-                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'ingresado', e.target.checked)}
+                                                                                type="text"
+                                                                                value={r.nroRenglon || ''}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'nroRenglon', e.target.value)}
+                                                                                style={{ ...styles.input, textAlign: 'center' }}
                                                                             />
-                                                                            Ingresado
-                                                                        </label>
-                                                                        <button type="button" onClick={() => eliminarRenglonOc(ocSeleccionadaIdx, rIdx)} style={styles.btnMiniDel}>✕</button>
+                                                                        </div>
+                                                                        <div style={{ width: '82px' }}>
+                                                                            <label style={styles.label}>Alternativa</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={r.alternativa || ''}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'alternativa', e.target.value)}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ width: '105px' }}>
+                                                                            <label style={styles.label}>Código Ítem</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={r.codigoItem || ''}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'codigoItem', e.target.value)}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ flex: 2, minWidth: '150px' }}>
+                                                                            <label style={styles.label}>Descripción</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={r.descripcion || ''}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'descripcion', e.target.value)}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ width: '78px' }}>
+                                                                            <label style={styles.label}>Cant. Citada</label>
+                                                                            <input
+                                                                                type="number"
+                                                                                min="0"
+                                                                                value={r.cantidad ?? 1}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'cantidad', Number(e.target.value))}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ width: '88px' }}>
+                                                                            <label style={styles.label}>Cant. Ingres.</label>
+                                                                            <input
+                                                                                type="number"
+                                                                                min="0"
+                                                                                value={r.cantidadIngresada ?? 0}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'cantidadIngresada', Number(e.target.value))}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ flex: 1.4, minWidth: '130px' }}>
+                                                                            <label style={styles.label}>Observaciones</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={r.observaciones || ''}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'observaciones', e.target.value)}
+                                                                                style={styles.input}
+                                                                            />
+                                                                        </div>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px', flexWrap: 'wrap' }}>
+                                                                            <span style={{ ...pillStyle, fontSize: '10px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px' }}>
+                                                                                {estadoInfo.estado} ({estadoInfo.cantIng}/{estadoInfo.cantTotal})
+                                                                            </span>
+                                                                            <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    checked={!!r.ingresado}
+                                                                                    onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'ingresado', e.target.checked)}
+                                                                                />
+                                                                                Completo
+                                                                            </label>
+                                                                            <button type="button" onClick={() => eliminarRenglonOc(ocSeleccionadaIdx, rIdx)} style={styles.btnMiniDel}>✕</button>
+                                                                        </div>
                                                                     </div>
-                                                                </div>
-                                                            ))}
+                                                                );
+                                                            })}
                                                         </div>
                                                     )}
                                                 </div>
