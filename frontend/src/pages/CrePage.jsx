@@ -165,6 +165,23 @@ const getEstadoRenglon = (r) => {
     return { estado: 'PENDIENTE', cantTotal, cantIng };
 };
 
+const cumpleFiltroEstadoOc = (oc, filtroEstado) => {
+    if (!filtroEstado || filtroEstado === 'TODAS') return true;
+    const om = oc?.metricas || {};
+    const codigos = new Set((om.alertas || []).map(a => a.codigo));
+
+    if (filtroEstado === 'COMPLETAS') {
+        return Boolean(om.estaCompleta) || codigos.has('COMPLETO');
+    }
+    if (filtroEstado === 'ENVIAR_EMAIL') {
+        return codigos.has('ENVIAR_EMAIL') || codigos.has('CONTINUA_INTIMACION');
+    }
+    if (filtroEstado === 'INCUMPLIMIENTO') {
+        return codigos.has('INCUMPLIMIENTO') || codigos.has('NOTIF_INCUMPLIMIENTO') || Boolean(om.tieneNotifIncumplimiento);
+    }
+    return true;
+};
+
 const describirAlerta = (al, om) => {
     const dias = om?.diasRestantes;
     switch (al?.codigo) {
@@ -207,9 +224,10 @@ const CrePage = () => {
     const [errorPin, setErrorPin] = useState('');
     const [verificandoPin, setVerificandoPin] = useState(false);
 
-    // Listado, expansión y buscadores
+    // Listado, expansión, filtro rápido por estado y buscadores
     const [procesos, setProcesos] = useState([]);
     const [loading, setLoading] = useState(false);
+    const [filtroEstadoOc, setFiltroEstadoOc] = useState('TODAS'); // 'TODAS' | 'COMPLETAS' | 'ENVIAR_EMAIL' | 'INCUMPLIMIENTO'
     const [busquedaProceso, setBusquedaProceso] = useState('');
     const [busquedaOcImpresion, setBusquedaOcImpresion] = useState('');
     const [ocSeleccionadaClave, setOcSeleccionadaClave] = useState('');
@@ -260,13 +278,14 @@ const CrePage = () => {
     const cerrarSesionCre = () => {
         setComisionActiva(null);
         setProcesos([]);
+        setFiltroEstadoOc('TODAS');
         setBusquedaProceso('');
         setBusquedaOcImpresion('');
         setOcSeleccionadaClave('');
         setProcesosExpandidos({});
     };
 
-    // --- 2. CARGA DE PROCESOS ---
+    // --- 2. CARGA DE PROCESOS (OCULTOS / COLAPSADOS POR DEFECTO) ---
     useEffect(() => {
         if (comisionActiva) {
             cargarProcesos();
@@ -279,11 +298,7 @@ const CrePage = () => {
             const res = await API.get(`/cre/${comisionActiva}`);
             const lista = Array.isArray(res.data) ? res.data : [];
             setProcesos(lista);
-            if (lista.length <= 3) {
-                const exp = {};
-                lista.forEach(p => { exp[p._id] = true; });
-                setProcesosExpandidos(exp);
-            }
+            setProcesosExpandidos({});
         } catch (error) {
             console.error('Error cargando procesos CRE:', error);
             alert('Error al obtener los procesos de ' + comisionActiva);
@@ -296,7 +311,7 @@ const CrePage = () => {
         setProcesosExpandidos(prev => ({ ...prev, [id]: !prev[id] }));
     };
 
-    // --- LISTADO CONSOLIDADO DE OC / OCA PARA IMPRESIÓN PDF ---
+    // --- LISTADO CONSOLIDADO DE OC / OCA ---
     const todasLasOrdenes = useMemo(() => {
         const items = [];
         procesos.forEach((p, pIdx) => {
@@ -320,6 +335,35 @@ const CrePage = () => {
         return items;
     }, [procesos]);
 
+    const conteosEstadosOc = useMemo(() => {
+        let completas = 0;
+        let enviarEmail = 0;
+        let incumplimiento = 0;
+
+        todasLasOrdenes.forEach(({ oc }) => {
+            if (cumpleFiltroEstadoOc(oc, 'COMPLETAS')) completas++;
+            if (cumpleFiltroEstadoOc(oc, 'ENVIAR_EMAIL')) enviarEmail++;
+            if (cumpleFiltroEstadoOc(oc, 'INCUMPLIMIENTO')) incumplimiento++;
+        });
+
+        return {
+            total: todasLasOrdenes.length,
+            completas,
+            enviarEmail,
+            incumplimiento
+        };
+    }, [todasLasOrdenes]);
+
+    const ordenesFiltradasPorEstado = useMemo(() => {
+        if (filtroEstadoOc === 'TODAS') return [];
+        const q = busquedaProceso.trim().toLowerCase();
+        return todasLasOrdenes.filter(({ oc, busquedaTexto }) => {
+            if (!cumpleFiltroEstadoOc(oc, filtroEstadoOc)) return false;
+            if (!q) return true;
+            return busquedaTexto.includes(q);
+        });
+    }, [todasLasOrdenes, filtroEstadoOc, busquedaProceso]);
+
     const ordenesFiltradasParaImprimir = useMemo(() => {
         const q = busquedaOcImpresion.trim().toLowerCase();
         if (!q) return todasLasOrdenes;
@@ -335,13 +379,14 @@ const CrePage = () => {
         return ordenesFiltradasParaImprimir[0] || todasLasOrdenes[0];
     }, [todasLasOrdenes, ordenesFiltradasParaImprimir, ocSeleccionadaClave]);
 
-    const handleImprimirPdfOrden = () => {
-        if (!ordenSeleccionadaParaPdf) {
+    const handleImprimirPdfOrden = (itemDirecto = null) => {
+        const objetivo = itemDirecto || ordenSeleccionadaParaPdf;
+        if (!objetivo) {
             alert('No hay ninguna OC / OCA seleccionada para imprimir.');
             return;
         }
 
-        const { proceso, oc } = ordenSeleccionadaParaPdf;
+        const { proceso, oc } = objetivo;
         const om = oc.metricas || {};
         const alertas = om.alertas || [];
         const renglones = oc.renglones || [];
@@ -967,14 +1012,22 @@ const CrePage = () => {
 
     const procesosFiltrados = procesos.filter(p => {
         const q = busquedaProceso.trim().toLowerCase();
+        const ordenes = p.ordenesCompra || [];
+
+        const cumpleEstado = filtroEstadoOc === 'TODAS'
+            ? true
+            : ordenes.some(oc => cumpleFiltroEstadoOc(oc, filtroEstadoOc));
+
+        if (!cumpleEstado) return false;
         if (!q) return true;
+
         const matchProceso =
             (p.nroProceso || '').toLowerCase().includes(q) ||
             (p.nroExpediente || '').toLowerCase().includes(q) ||
             (p.nroMe || '').toLowerCase().includes(q) ||
             (p.detalle || '').toLowerCase().includes(q);
 
-        const matchOc = (p.ordenesCompra || []).some(oc =>
+        const matchOc = ordenes.some(oc =>
             (oc.nroOrdenCompra || '').toLowerCase().includes(q) ||
             (oc.proveedor || '').toLowerCase().includes(q) ||
             (oc.solicitudesProvision || []).some(s => (s.nroSolicitudProvision || '').toLowerCase().includes(q))
@@ -984,6 +1037,12 @@ const CrePage = () => {
     });
 
     const ocActual = formData.ordenesCompra[ocSeleccionadaIdx] || null;
+
+    const tituloFiltroActivo = filtroEstadoOc === 'COMPLETAS'
+        ? 'OC / OCA Completas'
+        : (filtroEstadoOc === 'ENVIAR_EMAIL'
+            ? 'OC / OCA con Enviar Email (EE)'
+            : (filtroEstadoOc === 'INCUMPLIMIENTO' ? 'OC / OCA en Incumplimiento' : ''));
 
     // =========================================================================
     // VISTA 2: PANEL INTERNO DE LA COMISIÓN
@@ -1007,6 +1066,39 @@ const CrePage = () => {
                         Cambiar CRE
                     </button>
                 </div>
+            </div>
+
+            {/* BOTONES DE FILTRO RÁPIDO POR ESTADO DE OC / OCA */}
+            <div style={styles.filterBar}>
+                <span style={styles.filterBarLabel}>Filtro rápido OC / OCA:</span>
+                <button
+                    type="button"
+                    onClick={() => setFiltroEstadoOc('TODAS')}
+                    style={filtroEstadoOc === 'TODAS' ? styles.btnFiltroTodasActive : styles.btnFiltro}
+                >
+                    Todas ({conteosEstadosOc.total})
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setFiltroEstadoOc(prev => (prev === 'COMPLETAS' ? 'TODAS' : 'COMPLETAS'))}
+                    style={filtroEstadoOc === 'COMPLETAS' ? styles.btnFiltroCompletaActive : styles.btnFiltroCompleta}
+                >
+                    ✓ Completas ({conteosEstadosOc.completas})
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setFiltroEstadoOc(prev => (prev === 'ENVIAR_EMAIL' ? 'TODAS' : 'ENVIAR_EMAIL'))}
+                    style={filtroEstadoOc === 'ENVIAR_EMAIL' ? styles.btnFiltroEeActive : styles.btnFiltroEe}
+                >
+                    ✉ EE / Enviar Email ({conteosEstadosOc.enviarEmail})
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setFiltroEstadoOc(prev => (prev === 'INCUMPLIMIENTO' ? 'TODAS' : 'INCUMPLIMIENTO'))}
+                    style={filtroEstadoOc === 'INCUMPLIMIENTO' ? styles.btnFiltroIncumplActive : styles.btnFiltroIncumpl}
+                >
+                    ⚠ Incumplimiento ({conteosEstadosOc.incumplimiento})
+                </button>
             </div>
 
             {/* BARRA DE HERRAMIENTAS: BUSCADOR DINÁMICO DE PROCESOS + IMPRESIÓN PDF POR OC/OCA */}
@@ -1064,7 +1156,7 @@ const CrePage = () => {
                         </select>
                         <button
                             type="button"
-                            onClick={handleImprimirPdfOrden}
+                            onClick={() => handleImprimirPdfOrden()}
                             disabled={!ordenSeleccionadaParaPdf}
                             style={styles.btnPdf}
                         >
@@ -1074,7 +1166,106 @@ const CrePage = () => {
                 </div>
             </div>
 
-            {/* LISTADO / VISOR DE PROCESOS */}
+            {/* VISTA DIRECTA DE OC / OCA CUANDO HAY UN FILTRO DE ESTADO ACTIVO */}
+            {filtroEstadoOc !== 'TODAS' && (
+                <div style={styles.resultadoFiltroBox}>
+                    <div style={styles.resultadoFiltroHeader}>
+                        <div>
+                            <strong style={{ fontSize: '13px', color: '#1b3a57' }}>
+                                {tituloFiltroActivo} ({ordenesFiltradasPorEstado.length})
+                            </strong>
+                            <span style={{ fontSize: '11px', color: '#64748b', marginLeft: '8px' }}>
+                                Vista directa sin abrir procesos
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setFiltroEstadoOc('TODAS')}
+                            style={styles.btnLimpiar}
+                        >
+                            Mostrar todas
+                        </button>
+                    </div>
+
+                    {ordenesFiltradasPorEstado.length === 0 ? (
+                        <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+                            No hay OC / OCA en estado <strong>{tituloFiltroActivo}</strong>.
+                        </div>
+                    ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
+                            {ordenesFiltradasPorEstado.map((item) => {
+                                const { proceso, oc, ocIdx } = item;
+                                const om = oc.metricas || {};
+                                const alertasCoincidentes = (om.alertas || []).filter(al => {
+                                    if (filtroEstadoOc === 'COMPLETAS') return al.codigo === 'COMPLETO';
+                                    if (filtroEstadoOc === 'ENVIAR_EMAIL') return al.codigo === 'ENVIAR_EMAIL' || al.codigo === 'CONTINUA_INTIMACION';
+                                    if (filtroEstadoOc === 'INCUMPLIMIENTO') return al.codigo === 'INCUMPLIMIENTO' || al.codigo === 'NOTIF_INCUMPLIMIENTO';
+                                    return true;
+                                });
+
+                                return (
+                                    <div key={item.clave} style={styles.ocFiltradaRow}>
+                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                <span style={styles.ocTipoBadge}>{oc.tipoDocumento || 'OC'}</span>
+                                                <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                                                    {oc.nroOrdenCompra || `Orden #${ocIdx + 1}`}
+                                                </strong>
+                                                <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#1b3a57' }}>
+                                                    • Proc. {proceso.nroProceso}
+                                                </span>
+                                                {oc.proveedor && (
+                                                    <span style={{ fontSize: '12px', color: '#475569' }}>
+                                                        — {oc.proveedor}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div style={{ fontSize: '11px', color: '#475569', marginTop: '4px' }}>
+                                                Renglones: <strong>{om.renglonesIngresados ?? 0}/{om.totalRenglones ?? (oc.renglones || []).length}</strong>
+                                                {!om.estaCompleta && om.diasRestantes !== null && om.diasRestantes !== undefined && (
+                                                    <span style={{ marginLeft: '10px', fontWeight: 'bold' }}>
+                                                        • Días restantes: {om.diasRestantes}
+                                                    </span>
+                                                )}
+                                                {om.fechaVencimiento && (
+                                                    <span style={{ marginLeft: '6px', color: '#64748b' }}>
+                                                        (Vto: {formatearFechaCorta(om.fechaVencimiento)})
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            {alertasCoincidentes.map((al, idx) => (
+                                                <div key={idx} style={{ ...styles.alertaCard, ...getEstiloAlerta(al.tono) }}>
+                                                    <div style={styles.alertaTitulo}>{al.label}</div>
+                                                    <div style={styles.alertaDesc}>{describirAlerta(al, om)}</div>
+                                                </div>
+                                            ))}
+                                            <button
+                                                type="button"
+                                                onClick={() => abrirModalEditar(proceso, 'ORDENES', ocIdx, 'DATOS_SPR')}
+                                                style={styles.btnAccionEditar}
+                                            >
+                                                ✏️ Editar OC
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleImprimirPdfOrden(item)}
+                                                style={styles.btnMiniPdf}
+                                            >
+                                                📄 PDF
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* LISTADO / VISOR DE PROCESOS (COLAPSADOS POR DEFECTO) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {loading ? (
                     <div style={{ ...styles.tableCard, padding: '32px', textAlign: 'center', color: '#64748b' }}>
@@ -1161,14 +1352,14 @@ const CrePage = () => {
                                         )}
                                     </div>
 
-                                    {/* ACCIONES DEL PROCESO (SIN DUPLICADOS) */}
+                                    {/* ACCIONES DEL PROCESO */}
                                     <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0 }}>
                                         <button
                                             type="button"
                                             onClick={() => toggleExpandirProceso(p._id)}
                                             style={styles.btnToggleOc}
                                         >
-                                            {estaExpandido ? '▲ Ocultar OC/OCA' : `▼ OC/OCA (${ordenes.length})`}
+                                            {estaExpandido ? '▲ Ocultar OC/OCA' : `▼ Abrir OC/OCA (${ordenes.length})`}
                                         </button>
                                         <button
                                             type="button"
@@ -1298,7 +1489,7 @@ const CrePage = () => {
                                                                     type="button"
                                                                     onClick={() => {
                                                                         setOcSeleccionadaClave(claveItem);
-                                                                        handleImprimirPdfOrden();
+                                                                        handleImprimirPdfOrden({ proceso: p, oc, ocIdx, clave: claveItem });
                                                                     }}
                                                                     style={styles.btnMiniPdf}
                                                                 >
@@ -1897,11 +2088,26 @@ const styles = {
     topBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', backgroundColor: 'white', padding: '12px 16px', borderRadius: '10px', marginBottom: '10px', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' },
     comisionPill: { backgroundColor: '#1b3a57', color: 'white', fontWeight: 'bold', fontSize: '12px', padding: '4px 10px', borderRadius: '6px' },
 
+    filterBar: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', backgroundColor: 'white', padding: '9px 14px', borderRadius: '10px', marginBottom: '10px', border: '1px solid #e2e8f0', boxShadow: '0 1px 2px rgba(0,0,0,0.04)' },
+    filterBarLabel: { fontSize: '11px', fontWeight: 'bold', color: '#334155', marginRight: '4px' },
+    btnFiltro: { backgroundColor: '#f8fafc', color: '#334155', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroTodasActive: { backgroundColor: '#1b3a57', color: '#ffffff', border: '1px solid #1b3a57', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroCompleta: { backgroundColor: '#f0fdf4', color: '#166534', border: '1px solid #86efac', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroCompletaActive: { backgroundColor: '#166534', color: '#ffffff', border: '1px solid #14532d', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroEe: { backgroundColor: '#fff7ed', color: '#9a3412', border: '1px solid #fdba74', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroEeActive: { backgroundColor: '#c2410c', color: '#ffffff', border: '1px solid #9a3412', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroIncumpl: { backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fca5a5', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnFiltroIncumplActive: { backgroundColor: '#991b1b', color: '#ffffff', border: '1px solid #7f1d1d', borderRadius: '6px', padding: '6px 11px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+
+    resultadoFiltroBox: { backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '12px 16px', marginBottom: '12px', boxShadow: '0 2px 6px rgba(0,0,0,0.05)' },
+    resultadoFiltroHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '8px', borderBottom: '1px solid #e2e8f0' },
+    ocFiltradaRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', padding: '10px 12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' },
+
     toolbarGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '10px', marginBottom: '12px' },
     toolCard: { backgroundColor: 'white', borderRadius: '10px', padding: '10px 14px', border: '1px solid #e2e8f0', boxShadow: '0 1px 2px rgba(0,0,0,0.04)' },
     toolLabel: { display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#1b3a57', marginBottom: '6px' },
     inputCompacto: { flex: 1, padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box', minWidth: 0 },
-    btnLimpiar: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', borderRadius: '6px', padding: '0 10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
+    btnLimpiar: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
     btnPdf: { backgroundColor: '#1b3a57', color: 'white', border: 'none', borderRadius: '6px', padding: '7px 12px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
 
     btnAgregarProceso: { backgroundColor: '#16a34a', color: 'white', border: 'none', padding: '8px 14px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
