@@ -4,16 +4,16 @@ import API from '../services/api';
 const RUBROS_CIERRE = [
     { key: 'actaCre', label: 'Acta CRE', grupo: 'CIERRE' },
     { key: 'remito', label: 'Remito', grupo: 'CIERRE' },
-    { key: 'cap', label: 'CAP (Certificado de Recepción)', grupo: 'CIERRE' },
+    { key: 'cap', label: 'CAP', grupo: 'CIERRE' },
     { key: 'planillaIngreso', label: 'Planilla de Ingreso', grupo: 'CIERRE' },
-    { key: 'gde', label: 'GDE (Elevación / Expediente)', grupo: 'CIERRE' },
+    { key: 'gde', label: 'GDE', grupo: 'CIERRE' },
     { key: 'comunicacionesEmail', label: 'Comunicaciones por Email', grupo: 'CIERRE' },
     { key: 'notificacionIncumplimiento', label: 'Notificación de Incumplimiento', grupo: 'INCUMPLIMIENTO' },
     { key: 'actaIncumplimiento', label: 'Acta de Incumplimiento', grupo: 'INCUMPLIMIENTO' },
     { key: 'elevacionIncumplimiento', label: 'Elevación de Incumplimiento', grupo: 'INCUMPLIMIENTO' }
 ];
 
-const CIERRE_INICIAL = {
+const crearCierreVacio = () => ({
     actaCre: [],
     remito: [],
     cap: [],
@@ -23,28 +23,46 @@ const CIERRE_INICIAL = {
     notificacionIncumplimiento: [],
     actaIncumplimiento: [],
     elevacionIncumplimiento: []
-};
+});
 
-const ESTADO_INICIAL_FORM = {
-    nroProceso: '',
+const crearOcVacia = (indice = 1) => ({
     tipoDocumento: 'OC',
     nroOrdenCompra: '',
-    nroSolicitudProvision: '',
-    nroExpediente: '',
-    detalle: '',
-    nroMe: '',
-    especificacionesTecnicas: [],
-    pliegoBasesCondiciones: { detalle: '', linkDrive: '' },
-    resolucion: { detalle: '', linkDrive: '' },
+    proveedor: '',
+    observaciones: '',
+    solicitudesProvision: [],
     fechaPerfeccionamiento: '',
     fechaInicioContrato: '',
     diasDuracion: '',
     prorrogaDias: 0,
     tipoDias: 'CORRIDOS',
-    renglones: [],
-    estadoProceso: 'EN_CURSO',
-    cierre: { ...CIERRE_INICIAL }
+    renglones: [
+        {
+            nroRenglon: String(indice),
+            alternativa: '',
+            codigoItem: '',
+            descripcion: '',
+            cantidad: 1,
+            cantidadIngresada: 0,
+            ingresado: false,
+            observaciones: ''
+        }
+    ],
+    cierre: crearCierreVacio()
+});
+
+const ESTADO_INICIAL_FORM = {
+    nroProceso: '',
+    nroExpediente: '',
+    nroMe: '',
+    detalle: '',
+    especificacionesTecnicas: [],
+    pliegoBasesCondiciones: { detalle: '', linkDrive: '' },
+    resolucion: { detalle: '', linkDrive: '' },
+    ordenesCompra: []
 };
+
+const tieneUrl = (url) => Boolean(url && String(url).trim().length > 0);
 
 const normalizarListaRubro = (valor) => {
     if (Array.isArray(valor)) {
@@ -64,6 +82,44 @@ const normalizarListaRubro = (valor) => {
     return [];
 };
 
+const normalizarOrdenCompra = (oc) => {
+    const cierrePrevio = oc?.cierre || {};
+    const cierreNormalizado = {};
+    RUBROS_CIERRE.forEach(({ key }) => {
+        cierreNormalizado[key] = normalizarListaRubro(cierrePrevio[key]);
+    });
+
+    const sprLista = Array.isArray(oc?.solicitudesProvision) ? oc.solicitudesProvision : [];
+    const sprNormalizadas = sprLista.length > 0
+        ? sprLista.map(s => ({
+            nroSolicitudProvision: s?.nroSolicitudProvision || '',
+            fecha: s?.fecha ? String(s.fecha).substring(0, 10) : '',
+            detalle: s?.detalle || '',
+            linkDrive: s?.linkDrive || ''
+        }))
+        : (oc?.nroSolicitudProvision ? [{
+            nroSolicitudProvision: oc.nroSolicitudProvision,
+            fecha: '',
+            detalle: '',
+            linkDrive: ''
+        }] : []);
+
+    return {
+        tipoDocumento: oc?.tipoDocumento || 'OC',
+        nroOrdenCompra: oc?.nroOrdenCompra || '',
+        proveedor: oc?.proveedor || '',
+        observaciones: oc?.observaciones || '',
+        solicitudesProvision: sprNormalizadas,
+        fechaPerfeccionamiento: oc?.fechaPerfeccionamiento ? String(oc.fechaPerfeccionamiento).substring(0, 10) : '',
+        fechaInicioContrato: oc?.fechaInicioContrato ? String(oc.fechaInicioContrato).substring(0, 10) : '',
+        diasDuracion: oc?.diasDuracion !== null && oc?.diasDuracion !== undefined ? oc.diasDuracion : '',
+        prorrogaDias: oc?.prorrogaDias !== null && oc?.prorrogaDias !== undefined ? oc.prorrogaDias : 0,
+        tipoDias: oc?.tipoDias || 'CORRIDOS',
+        renglones: Array.isArray(oc?.renglones) ? oc.renglones : [],
+        cierre: cierreNormalizado
+    };
+};
+
 const CrePage = () => {
     // Control de acceso y comisión activa ('CRE-A' | 'CRE-B' | null)
     const [comisionActiva, setComisionActiva] = useState(null);
@@ -72,14 +128,17 @@ const CrePage = () => {
     const [errorPin, setErrorPin] = useState('');
     const [verificandoPin, setVerificandoPin] = useState(false);
 
-    // Listado y filtros
+    // Listado, expansión y búsqueda
     const [procesos, setProcesos] = useState([]);
     const [loading, setLoading] = useState(false);
     const [busqueda, setBusqueda] = useState('');
+    const [procesosExpandidos, setProcesosExpandidos] = useState({});
 
     // Modal de Carga / Edición
     const [modalAbierto, setModalAbierto] = useState(false);
-    const [tabActiva, setTabActiva] = useState('GENERAL'); // GENERAL | RENGLONES | CIERRE
+    const [tabActiva, setTabActiva] = useState('PROCESO'); // PROCESO | ORDENES
+    const [ocSeleccionadaIdx, setOcSeleccionadaIdx] = useState(0);
+    const [subTabOc, setSubTabOc] = useState('DATOS_SPR'); // DATOS_SPR | RENGLONES | CIERRE
     const [procesoEditandoId, setProcesoEditandoId] = useState(null);
     const [formData, setFormData] = useState(ESTADO_INICIAL_FORM);
     const [guardando, setGuardando] = useState(false);
@@ -121,9 +180,10 @@ const CrePage = () => {
         setComisionActiva(null);
         setProcesos([]);
         setBusqueda('');
+        setProcesosExpandidos({});
     };
 
-    // --- 2. CARGA DE PROCESOS DE LA COMISIÓN ACTIVA ---
+    // --- 2. CARGA DE PROCESOS ---
     useEffect(() => {
         if (comisionActiva) {
             cargarProcesos();
@@ -134,7 +194,14 @@ const CrePage = () => {
         try {
             setLoading(true);
             const res = await API.get(`/cre/${comisionActiva}`);
-            setProcesos(Array.isArray(res.data) ? res.data : []);
+            const lista = Array.isArray(res.data) ? res.data : [];
+            setProcesos(lista);
+            // Expandir automáticamente si hay pocos procesos
+            if (lista.length <= 3) {
+                const exp = {};
+                lista.forEach(p => { exp[p._id] = true; });
+                setProcesosExpandidos(exp);
+            }
         } catch (error) {
             console.error('Error cargando procesos CRE:', error);
             alert('Error al obtener los procesos de ' + comisionActiva);
@@ -143,73 +210,105 @@ const CrePage = () => {
         }
     };
 
-    // --- 3. ABRIR FORMULARIO (NUEVO O EDITAR) ---
+    const toggleExpandirProceso = (id) => {
+        setProcesosExpandidos(prev => ({ ...prev, [id]: !prev[id] }));
+    };
+
+    // --- 3. ABRIR MODAL (NUEVO / EDITAR / NUEVA OC EN PROCESO) ---
     const abrirModalNuevo = () => {
         setProcesoEditandoId(null);
-        setFormData(JSON.parse(JSON.stringify(ESTADO_INICIAL_FORM)));
-        setTabActiva('GENERAL');
+        setFormData({
+            ...JSON.parse(JSON.stringify(ESTADO_INICIAL_FORM)),
+            ordenesCompra: [crearOcVacia(1)]
+        });
+        setTabActiva('PROCESO');
+        setOcSeleccionadaIdx(0);
+        setSubTabOc('DATOS_SPR');
         setModalAbierto(true);
     };
 
-    const abrirModalEditar = (proceso, tabInicial = 'GENERAL') => {
+    const abrirModalEditar = (proceso, tabInicial = 'PROCESO', ocIdx = 0, subTab = 'DATOS_SPR') => {
         setProcesoEditandoId(proceso._id);
-        const cierrePrevio = proceso.cierre || {};
-        const cierreNormalizado = {};
-        RUBROS_CIERRE.forEach(({ key }) => {
-            cierreNormalizado[key] = normalizarListaRubro(cierrePrevio[key]);
-        });
+        const ordenesNorm = Array.isArray(proceso.ordenesCompra) && proceso.ordenesCompra.length > 0
+            ? proceso.ordenesCompra.map(normalizarOrdenCompra)
+            : [];
 
         setFormData({
             nroProceso: proceso.nroProceso || '',
-            tipoDocumento: proceso.tipoDocumento || 'OC',
-            nroOrdenCompra: proceso.nroOrdenCompra || '',
-            nroSolicitudProvision: proceso.nroSolicitudProvision || '',
             nroExpediente: proceso.nroExpediente || '',
-            detalle: proceso.detalle || '',
             nroMe: proceso.nroMe || '',
+            detalle: proceso.detalle || '',
             especificacionesTecnicas: proceso.especificacionesTecnicas || [],
             pliegoBasesCondiciones: proceso.pliegoBasesCondiciones || { detalle: '', linkDrive: '' },
             resolucion: proceso.resolucion || { detalle: '', linkDrive: '' },
-            fechaPerfeccionamiento: proceso.fechaPerfeccionamiento ? proceso.fechaPerfeccionamiento.substring(0, 10) : '',
-            fechaInicioContrato: proceso.fechaInicioContrato ? proceso.fechaInicioContrato.substring(0, 10) : '',
-            diasDuracion: proceso.diasDuracion !== null && proceso.diasDuracion !== undefined ? proceso.diasDuracion : '',
-            prorrogaDias: proceso.prorrogaDias !== null && proceso.prorrogaDias !== undefined ? proceso.prorrogaDias : 0,
-            tipoDias: proceso.tipoDias || 'CORRIDOS',
-            renglones: proceso.renglones || [],
-            estadoProceso: proceso.estadoProceso || 'EN_CURSO',
-            cierre: cierreNormalizado
+            ordenesCompra: ordenesNorm
         });
         setTabActiva(tabInicial);
+        setOcSeleccionadaIdx(Math.min(ocIdx, Math.max(0, ordenesNorm.length - 1)));
+        setSubTabOc(subTab);
         setModalAbierto(true);
     };
 
-    // --- 4. GUARDAR / ACTUALIZAR / BORRAR ---
+    const agregarOrdenCompra = () => {
+        setFormData(prev => {
+            const nuevaLista = [...prev.ordenesCompra, crearOcVacia(prev.ordenesCompra.length + 1)];
+            setOcSeleccionadaIdx(nuevaLista.length - 1);
+            return { ...prev, ordenesCompra: nuevaLista };
+        });
+        setTabActiva('ORDENES');
+        setSubTabOc('DATOS_SPR');
+    };
+
+    const eliminarOrdenCompra = (idx) => {
+        setFormData(prev => {
+            const nuevaLista = prev.ordenesCompra.filter((_, i) => i !== idx);
+            setOcSeleccionadaIdx(Math.max(0, Math.min(ocSeleccionadaIdx, nuevaLista.length - 1)));
+            return { ...prev, ordenesCompra: nuevaLista };
+        });
+    };
+
+    // --- 4. GUARDAR / ELIMINAR ---
     const handleGuardarProceso = async (e) => {
         e.preventDefault();
         if (!formData.nroProceso.trim()) {
             alert('El Número de Proceso es obligatorio para guardar.');
-            setTabActiva('GENERAL');
+            setTabActiva('PROCESO');
             return;
         }
 
         try {
             setGuardando(true);
-            const cierreLimpio = {};
-            RUBROS_CIERRE.forEach(({ key }) => {
-                cierreLimpio[key] = (formData.cierre[key] || []).map(item => ({
-                    detalle: item.detalle || '',
-                    linkDrive: item.linkDrive || '',
-                    fecha: item.fecha ? item.fecha : null
+            const ordenesLimpias = (formData.ordenesCompra || []).map(oc => {
+                const cierreLimpio = {};
+                RUBROS_CIERRE.forEach(({ key }) => {
+                    cierreLimpio[key] = (oc.cierre?.[key] || []).map(item => ({
+                        detalle: item.detalle || '',
+                        linkDrive: item.linkDrive || '',
+                        fecha: item.fecha ? item.fecha : null
+                    }));
+                });
+
+                const sprLimpias = (oc.solicitudesProvision || []).map(s => ({
+                    nroSolicitudProvision: s.nroSolicitudProvision || '',
+                    fecha: s.fecha ? s.fecha : null,
+                    detalle: s.detalle || '',
+                    linkDrive: s.linkDrive || ''
                 }));
+
+                return {
+                    ...oc,
+                    solicitudesProvision: sprLimpias,
+                    fechaPerfeccionamiento: oc.fechaPerfeccionamiento || null,
+                    fechaInicioContrato: oc.fechaInicioContrato || null,
+                    diasDuracion: oc.diasDuracion === '' ? null : Number(oc.diasDuracion),
+                    prorrogaDias: oc.prorrogaDias === '' ? 0 : Number(oc.prorrogaDias),
+                    cierre: cierreLimpio
+                };
             });
 
             const payload = {
                 ...formData,
-                fechaPerfeccionamiento: formData.fechaPerfeccionamiento || null,
-                fechaInicioContrato: formData.fechaInicioContrato || null,
-                diasDuracion: formData.diasDuracion === '' ? null : Number(formData.diasDuracion),
-                prorrogaDias: formData.prorrogaDias === '' ? 0 : Number(formData.prorrogaDias),
-                cierre: cierreLimpio
+                ordenesCompra: ordenesLimpias
             };
 
             if (procesoEditandoId) {
@@ -238,7 +337,14 @@ const CrePage = () => {
         }
     };
 
-    // --- HELPERS DE FORMULARIO DINÁMICO ---
+    // --- HELPERS DE FORMULARIO ---
+    const actualizarDocBaseProceso = (campo, subcampo, valor) => {
+        setFormData(prev => ({
+            ...prev,
+            [campo]: { ...prev[campo], [subcampo]: valor }
+        }));
+    };
+
     const agregarEspecificacion = () => {
         setFormData(prev => ({
             ...prev,
@@ -259,83 +365,137 @@ const CrePage = () => {
         }));
     };
 
-    const agregarRenglon = () => {
-        setFormData(prev => ({
-            ...prev,
-            renglones: [
-                ...prev.renglones,
-                {
-                    nroRenglon: String(prev.renglones.length + 1),
-                    alternativa: '',
-                    codigoItem: '',
-                    descripcion: '',
-                    cantidad: 1,
-                    cantidadIngresada: 0,
-                    ingresado: false,
-                    observaciones: ''
-                }
-            ]
-        }));
-    };
-
-    const actualizarRenglon = (idx, campo, valor) => {
-        const copia = [...formData.renglones];
-        copia[idx][campo] = valor;
-        if (campo === 'ingresado' && valor === true && Number(copia[idx].cantidadIngresada || 0) === 0) {
-            copia[idx].cantidadIngresada = Number(copia[idx].cantidad || 1);
-        }
-        setFormData(prev => ({ ...prev, renglones: copia }));
-    };
-
-    const eliminarRenglon = (idx) => {
-        setFormData(prev => ({
-            ...prev,
-            renglones: prev.renglones.filter((_, i) => i !== idx)
-        }));
-    };
-
-    const actualizarDocSimple = (campo, subcampo, valor) => {
-        setFormData(prev => ({
-            ...prev,
-            [campo]: { ...prev[campo], [subcampo]: valor }
-        }));
-    };
-
-    const agregarEntradaRubro = (rubroKey) => {
-        setFormData(prev => ({
-            ...prev,
-            cierre: {
-                ...prev.cierre,
-                [rubroKey]: [
-                    ...(prev.cierre[rubroKey] || []),
-                    { fecha: '', detalle: '', linkDrive: '' }
-                ]
-            }
-        }));
-    };
-
-    const actualizarEntradaRubro = (rubroKey, idx, campo, valor) => {
+    const actualizarCampoOc = (ocIdx, campo, valor) => {
         setFormData(prev => {
-            const listaActual = [...(prev.cierre[rubroKey] || [])];
-            listaActual[idx] = { ...listaActual[idx], [campo]: valor };
-            return {
-                ...prev,
-                cierre: {
-                    ...prev.cierre,
-                    [rubroKey]: listaActual
-                }
-            };
+            const lista = [...prev.ordenesCompra];
+            lista[ocIdx] = { ...lista[ocIdx], [campo]: valor };
+            return { ...prev, ordenesCompra: lista };
         });
     };
 
-    const eliminarEntradaRubro = (rubroKey, idx) => {
-        setFormData(prev => ({
-            ...prev,
-            cierre: {
-                ...prev.cierre,
-                [rubroKey]: (prev.cierre[rubroKey] || []).filter((_, i) => i !== idx)
+    const agregarSprOc = (ocIdx) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const sprActuales = lista[ocIdx].solicitudesProvision || [];
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                solicitudesProvision: [...sprActuales, { nroSolicitudProvision: '', fecha: '', detalle: '', linkDrive: '' }]
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const actualizarSprOc = (ocIdx, sprIdx, campo, valor) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const sprCopia = [...(lista[ocIdx].solicitudesProvision || [])];
+            sprCopia[sprIdx] = { ...sprCopia[sprIdx], [campo]: valor };
+            lista[ocIdx] = { ...lista[ocIdx], solicitudesProvision: sprCopia };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const eliminarSprOc = (ocIdx, sprIdx) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                solicitudesProvision: (lista[ocIdx].solicitudesProvision || []).filter((_, i) => i !== sprIdx)
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const agregarRenglonOc = (ocIdx) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const renglonesActuales = lista[ocIdx].renglones || [];
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                renglones: [
+                    ...renglonesActuales,
+                    {
+                        nroRenglon: String(renglonesActuales.length + 1),
+                        alternativa: '',
+                        codigoItem: '',
+                        descripcion: '',
+                        cantidad: 1,
+                        cantidadIngresada: 0,
+                        ingresado: false,
+                        observaciones: ''
+                    }
+                ]
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const actualizarRenglonOc = (ocIdx, rIdx, campo, valor) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const copia = [...(lista[ocIdx].renglones || [])];
+            copia[rIdx] = { ...copia[rIdx], [campo]: valor };
+            if (campo === 'ingresado' && valor === true && Number(copia[rIdx].cantidadIngresada || 0) === 0) {
+                copia[rIdx].cantidadIngresada = Number(copia[rIdx].cantidad || 1);
             }
-        }));
+            lista[ocIdx] = { ...lista[ocIdx], renglones: copia };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const eliminarRenglonOc = (ocIdx, rIdx) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                renglones: (lista[ocIdx].renglones || []).filter((_, i) => i !== rIdx)
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const agregarEntradaRubroOc = (ocIdx, rubroKey) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const cierreActual = lista[ocIdx].cierre || crearCierreVacio();
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                cierre: {
+                    ...cierreActual,
+                    [rubroKey]: [...(cierreActual[rubroKey] || []), { fecha: '', detalle: '', linkDrive: '' }]
+                }
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const actualizarEntradaRubroOc = (ocIdx, rubroKey, idx, campo, valor) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const cierreActual = lista[ocIdx].cierre || crearCierreVacio();
+            const copia = [...(cierreActual[rubroKey] || [])];
+            copia[idx] = { ...copia[idx], [campo]: valor };
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                cierre: { ...cierreActual, [rubroKey]: copia }
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
+    };
+
+    const eliminarEntradaRubroOc = (ocIdx, rubroKey, idx) => {
+        setFormData(prev => {
+            const lista = [...prev.ordenesCompra];
+            const cierreActual = lista[ocIdx].cierre || crearCierreVacio();
+            lista[ocIdx] = {
+                ...lista[ocIdx],
+                cierre: {
+                    ...cierreActual,
+                    [rubroKey]: (cierreActual[rubroKey] || []).filter((_, i) => i !== idx)
+                }
+            };
+            return { ...prev, ordenesCompra: lista };
+        });
     };
 
     const getEstiloAlerta = (tono) => {
@@ -359,8 +519,55 @@ const CrePage = () => {
         }
     };
 
+    // Helper para renderizar únicamente chips de hipervínculo con URL cargada
+    const renderHipervinculosOc = (oc) => {
+        const chips = [];
+
+        (oc.solicitudesProvision || []).forEach((s, idx) => {
+            if (tieneUrl(s.linkDrive)) {
+                chips.push({
+                    label: s.nroSolicitudProvision ? `SPR ${s.nroSolicitudProvision}` : `SPR #${idx + 1}`,
+                    url: s.linkDrive
+                });
+            }
+        });
+
+        RUBROS_CIERRE.forEach(({ key, label }) => {
+            const items = oc.cierre?.[key] || [];
+            items.forEach((item, idx) => {
+                if (tieneUrl(item.linkDrive)) {
+                    const extra = item.detalle ? ` (${item.detalle})` : (items.length > 1 ? ` #${idx + 1}` : '');
+                    chips.push({
+                        label: `${label}${extra}`,
+                        url: item.linkDrive
+                    });
+                }
+            });
+        });
+
+        if (chips.length === 0) return null;
+
+        return (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
+                {chips.map((ch, i) => (
+                    <a
+                        key={i}
+                        href={ch.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={styles.hyperChip}
+                        title={`Abrir ${ch.label}`}
+                    >
+                        <span style={styles.hyperIcon}>🔗</span>
+                        <span>{ch.label}</span>
+                    </a>
+                ))}
+            </div>
+        );
+    };
+
     // =========================================================================
-    // VISTA 1: PUERTA DE INGRESO (DOS CUADRADOS GRANDES CRE-A Y CRE-B)
+    // VISTA 1: PUERTA DE INGRESO (CRE-A Y CRE-B)
     // =========================================================================
     if (!comisionActiva) {
         return (
@@ -371,7 +578,6 @@ const CrePage = () => {
                 </div>
 
                 <div style={styles.cardsGrid}>
-                    {/* CUADRADO GRANDE CRE-A */}
                     <div
                         style={styles.bigSquareCard}
                         onClick={() => abrirSelectorPin('CRE-A')}
@@ -384,7 +590,6 @@ const CrePage = () => {
                         <div style={styles.squareAction}>🔒 Ingresar con PIN</div>
                     </div>
 
-                    {/* CUADRADO GRANDE CRE-B */}
                     <div
                         style={{ ...styles.bigSquareCard, borderTop: '6px solid #0284c7' }}
                         onClick={() => abrirSelectorPin('CRE-B')}
@@ -398,7 +603,6 @@ const CrePage = () => {
                     </div>
                 </div>
 
-                {/* MODAL DE CONTRASEÑA NUMÉRICA (PIN) */}
                 {comisionPendientePin && (
                     <div style={styles.modalBackdrop}>
                         <div style={styles.pinModal}>
@@ -419,18 +623,10 @@ const CrePage = () => {
                                 />
                                 {errorPin && <div style={styles.pinError}>{errorPin}</div>}
                                 <div style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setComisionPendientePin(null)}
-                                        style={styles.btnSecundario}
-                                    >
+                                    <button type="button" onClick={() => setComisionPendientePin(null)} style={styles.btnSecundario}>
                                         Cancelar
                                     </button>
-                                    <button
-                                        type="submit"
-                                        disabled={verificandoPin}
-                                        style={styles.btnPrimario}
-                                    >
+                                    <button type="submit" disabled={verificandoPin} style={styles.btnPrimario}>
                                         {verificandoPin ? 'Verificando...' : 'Ingresar'}
                                     </button>
                                 </div>
@@ -442,82 +638,29 @@ const CrePage = () => {
         );
     }
 
-    // Filtrado rápido en buscador
+    // Búsqueda sobre procesos, expedientes, detalles y OC/OCA/SPR internas
     const procesosFiltrados = procesos.filter(p => {
         const q = busqueda.toLowerCase();
-        return (
+        if (!q) return true;
+        const matchProceso =
             (p.nroProceso || '').toLowerCase().includes(q) ||
-            (p.nroOrdenCompra || '').toLowerCase().includes(q) ||
             (p.nroExpediente || '').toLowerCase().includes(q) ||
-            (p.detalle || '').toLowerCase().includes(q)
+            (p.nroMe || '').toLowerCase().includes(q) ||
+            (p.detalle || '').toLowerCase().includes(q);
+
+        const matchOc = (p.ordenesCompra || []).some(oc =>
+            (oc.nroOrdenCompra || '').toLowerCase().includes(q) ||
+            (oc.proveedor || '').toLowerCase().includes(q) ||
+            (oc.solicitudesProvision || []).some(s => (s.nroSolicitudProvision || '').toLowerCase().includes(q))
         );
+
+        return matchProceso || matchOc;
     });
 
-    const renderBloqueRubros = (grupoFiltro) =>
-        RUBROS_CIERRE.filter(r => r.grupo === grupoFiltro).map(({ key, label }) => {
-            const entradas = formData.cierre[key] || [];
-            return (
-                <div key={key} style={{ marginBottom: '12px', paddingBottom: '10px', borderBottom: '1px dashed #cbd5e1' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                        <span style={{ fontSize: '12px', fontWeight: 'bold', color: grupoFiltro === 'INCUMPLIMIENTO' ? '#7f1d1d' : '#334155' }}>
-                            {label} ({entradas.length})
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => agregarEntradaRubro(key)}
-                            style={styles.btnMiniAdd}
-                        >
-                            + Agregar {label.split(' ')[0]}
-                        </button>
-                    </div>
-
-                    {entradas.length === 0 ? (
-                        <div style={{ fontSize: '11px', color: '#94a3b8', fontStyle: 'italic' }}>
-                            Sin cargas registradas. Use "+ Agregar" para cargar una o más entradas.
-                        </div>
-                    ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                            {entradas.map((item, idx) => (
-                                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '140px 1.2fr 1.2fr auto', gap: '8px', alignItems: 'center' }}>
-                                    <input
-                                        type="date"
-                                        title="Fecha de entrega / actuación"
-                                        value={item.fecha || ''}
-                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'fecha', e.target.value)}
-                                        style={styles.input}
-                                    />
-                                    <input
-                                        type="text"
-                                        placeholder="Texto / Nro / Observación..."
-                                        value={item.detalle || ''}
-                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'detalle', e.target.value)}
-                                        style={styles.input}
-                                    />
-                                    <input
-                                        type="url"
-                                        placeholder="Link Google Drive..."
-                                        value={item.linkDrive || ''}
-                                        onChange={(e) => actualizarEntradaRubro(key, idx, 'linkDrive', e.target.value)}
-                                        style={styles.input}
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => eliminarEntradaRubro(key, idx)}
-                                        style={styles.btnMiniDel}
-                                        title="Quitar esta carga"
-                                    >
-                                        ✕
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            );
-        });
+    const ocActual = formData.ordenesCompra[ocSeleccionadaIdx] || null;
 
     // =========================================================================
-    // VISTA 2: PANEL INTERNO DE LA COMISIÓN (CRE-A o CRE-B)
+    // VISTA 2: PANEL INTERNO DE LA COMISIÓN
     // =========================================================================
     return (
         <div style={styles.panelContainer}>
@@ -531,14 +674,14 @@ const CrePage = () => {
                         </h2>
                     </div>
                     <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-                        Control de plazos, renglones pendientes y documentación de elevación/cierre.
+                        Estado general del proceso y detalle operativo por cada OC / OCA y Solicitud de Provisión (SPR).
                     </p>
                 </div>
 
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <input
                         type="text"
-                        placeholder="🔍 Buscar proceso, OC, detalle..."
+                        placeholder="🔍 Buscar proceso, OC/OCA, SPR..."
                         value={busqueda}
                         onChange={(e) => setBusqueda(e.target.value)}
                         style={styles.searchInput}
@@ -552,161 +695,260 @@ const CrePage = () => {
                 </div>
             </div>
 
-            {/* TABLA / PANEL DE PROCESOS */}
-            <div style={styles.tableCard}>
+            {/* LISTADO / VISOR DE PROCESOS */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {loading ? (
-                    <div style={{ padding: '40px', textAlign: 'center', color: '#64748b' }}>Cargando procesos...</div>
+                    <div style={{ ...styles.tableCard, padding: '40px', textAlign: 'center', color: '#64748b' }}>
+                        Cargando procesos...
+                    </div>
                 ) : procesosFiltrados.length === 0 ? (
-                    <div style={{ padding: '50px', textAlign: 'center', color: '#64748b' }}>
+                    <div style={{ ...styles.tableCard, padding: '50px', textAlign: 'center', color: '#64748b' }}>
                         No hay procesos cargados en <strong>{comisionActiva}</strong>. Haga clic en <strong>"+ Agregar Proceso"</strong> para iniciar uno.
                     </div>
                 ) : (
-                    <table style={styles.table}>
-                        <thead>
-                            <tr style={styles.theadRow}>
-                                <th style={styles.th}>Nro Proceso / OC</th>
-                                <th style={styles.th}>Detalle del Proceso</th>
-                                <th style={styles.th}>Doc. Base (Drive)</th>
-                                <th style={{ ...styles.th, textAlign: 'center' }}>Alertas</th>
-                                <th style={{ ...styles.th, textAlign: 'center' }}>Renglones</th>
-                                <th style={{ ...styles.th, textAlign: 'center' }}>Acciones</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {procesosFiltrados.map((p) => {
-                                const m = p.metricas || {};
-                                const alertas = m.alertas || [];
-                                const estaCompleto = alertas.some(a => a.codigo === 'COMPLETO');
+                    procesosFiltrados.map((p) => {
+                        const m = p.metricas || {};
+                        const procesoCompleto = p.estadoGeneralProceso === 'COMPLETO';
+                        const estaExpandido = !!procesosExpandidos[p._id];
+                        const ordenes = p.ordenesCompra || [];
 
-                                return (
-                                    <tr key={p._id} style={styles.tr}>
-                                        <td style={styles.td}>
-                                            <div style={{ fontWeight: 'bold', color: '#1b3a57', fontSize: '13px' }}>
-                                                {p.nroProceso} {p.tipoDocumento ? `(${p.tipoDocumento})` : ''}
-                                            </div>
-                                            {p.nroOrdenCompra && <div style={styles.subDato}>OC: {p.nroOrdenCompra}</div>}
-                                            {p.nroExpediente && <div style={styles.subDato}>Exp: {p.nroExpediente}</div>}
-                                            {Number(p.prorrogaDias || 0) > 0 && (
-                                                <div style={{ ...styles.subDato, color: '#b45309', fontWeight: 'bold' }}>
-                                                    Prórroga: +{p.prorrogaDias} días
-                                                </div>
-                                            )}
-                                        </td>
+                        const docBaseChips = [];
+                        if (tieneUrl(p.pliegoBasesCondiciones?.linkDrive)) {
+                            docBaseChips.push({
+                                label: p.pliegoBasesCondiciones.detalle ? `Pliego (${p.pliegoBasesCondiciones.detalle})` : 'Pliego',
+                                url: p.pliegoBasesCondiciones.linkDrive
+                            });
+                        }
+                        if (tieneUrl(p.resolucion?.linkDrive)) {
+                            docBaseChips.push({
+                                label: p.resolucion.detalle ? `Resolución (${p.resolucion.detalle})` : 'Resolución',
+                                url: p.resolucion.linkDrive
+                            });
+                        }
+                        (p.especificacionesTecnicas || []).forEach((et, i) => {
+                            if (tieneUrl(et.linkDrive)) {
+                                docBaseChips.push({
+                                    label: et.titulo || `Esp. Técnica #${i + 1}`,
+                                    url: et.linkDrive
+                                });
+                            }
+                        });
 
-                                        <td style={{ ...styles.td, maxWidth: '280px' }}>
-                                            <div style={{ fontSize: '12px', color: '#1e293b', fontWeight: '500' }}>
-                                                {p.detalle || <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>Sin detalle cargado</span>}
-                                            </div>
-                                            <div style={{ display: 'flex', gap: '8px', marginTop: '4px', fontSize: '11px', color: '#64748b' }}>
-                                                {p.nroSolicitudProvision && <span>SP: {p.nroSolicitudProvision}</span>}
-                                                {p.nroMe && <span>ME: {p.nroMe}</span>}
-                                            </div>
-                                        </td>
-
-                                        <td style={styles.td}>
-                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                                                {p.pliegoBasesCondiciones?.linkDrive && (
-                                                    <a href={p.pliegoBasesCondiciones.linkDrive} target="_blank" rel="noreferrer" style={styles.linkChip}>
-                                                        📄 Pliego
-                                                    </a>
-                                                )}
-                                                {p.resolucion?.linkDrive && (
-                                                    <a href={p.resolucion.linkDrive} target="_blank" rel="noreferrer" style={styles.linkChip}>
-                                                        ⚖️ Resolución
-                                                    </a>
-                                                )}
-                                                {(p.especificacionesTecnicas || []).map((et, i) =>
-                                                    et.linkDrive ? (
-                                                        <a key={i} href={et.linkDrive} target="_blank" rel="noreferrer" style={styles.linkChip}>
-                                                            📐 {et.titulo || `ET #${i + 1}`}
-                                                        </a>
-                                                    ) : null
-                                                )}
-                                            </div>
-                                        </td>
-
-                                        <td style={{ ...styles.td, textAlign: 'center' }}>
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'center' }}>
-                                                {alertas.length === 0 ? (
-                                                    <span style={styles.badgeGris}>Sin alerta</span>
-                                                ) : (
-                                                    alertas.map((al, idx) => (
-                                                        <span
-                                                            key={idx}
-                                                            style={{
-                                                                padding: '3px 8px',
-                                                                borderRadius: '5px',
-                                                                fontSize: '10px',
-                                                                fontWeight: 'bold',
-                                                                ...getEstiloAlerta(al.tono)
-                                                            }}
-                                                        >
-                                                            {al.label}
-                                                        </span>
-                                                    ))
-                                                )}
-                                            </div>
-
-                                            {!estaCompleto && m.diasRestantes !== null && m.diasRestantes !== undefined && (
-                                                <div style={{ fontSize: '10px', color: '#475569', marginTop: '5px', fontWeight: '600' }}>
-                                                    Restan: {m.diasRestantes} días
-                                                </div>
-                                            )}
-
-                                            {!estaCompleto && m.fechaVencimiento && (
-                                                <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
-                                                    Vence: {new Date(m.fechaVencimiento).toLocaleDateString('es-AR')}
-                                                </div>
-                                            )}
-                                        </td>
-
-                                        <td style={{ ...styles.td, textAlign: 'center' }}>
-                                            {m.totalRenglones === 0 ? (
-                                                <span style={{ fontSize: '11px', color: '#94a3b8' }}>Sin renglones</span>
-                                            ) : m.renglonesPendientes === 0 ? (
-                                                <span style={styles.badgeVerde}>✔ Completos ({m.totalRenglones}/{m.totalRenglones})</span>
-                                            ) : (
-                                                <span style={styles.badgeAmarillo}>
-                                                    📦 Faltan {m.renglonesPendientes} de {m.totalRenglones}
+                        return (
+                            <div key={p._id} style={styles.procesoCard}>
+                                {/* CABECERA DEL PROCESO */}
+                                <div style={styles.procesoHeader}>
+                                    <div style={{ flex: 1, minWidth: '250px' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <span style={styles.procesoTitle}>{p.nroProceso}</span>
+                                            <span style={procesoCompleto ? styles.badgeVerde : styles.badgeAmarillo}>
+                                                Proceso: {procesoCompleto ? 'Completo' : 'Incompleto'}
+                                            </span>
+                                            <span style={styles.badgeNeutro}>
+                                                {ordenes.length} {ordenes.length === 1 ? 'OC/OCA' : 'OC/OCA'}
+                                            </span>
+                                            {m.totalSpr > 0 && (
+                                                <span style={styles.badgeNeutro}>
+                                                    {m.totalSpr} {m.totalSpr === 1 ? 'SPR' : 'SPR'}
                                                 </span>
                                             )}
-                                        </td>
+                                        </div>
 
-                                        <td style={{ ...styles.td, textAlign: 'center' }}>
-                                            <div style={{ display: 'flex', justifyContent: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                                <button
-                                                    onClick={() => abrirModalEditar(p, 'GENERAL')}
-                                                    style={styles.btnAccionEditar}
-                                                    title="Editar datos y renglones"
-                                                >
-                                                    ✏️ Editar
-                                                </button>
-                                                <button
-                                                    onClick={() => abrirModalEditar(p, 'CIERRE')}
-                                                    style={styles.btnAccionCierre}
-                                                    title="Cargar Acta CRE, Remito, CAP, GDE, Incumplimientos"
-                                                >
-                                                    📂 Elevación / Cierre
-                                                </button>
-                                                <button
-                                                    onClick={() => handleEliminarProceso(p._id, p.nroProceso)}
-                                                    style={styles.btnAccionBorrar}
-                                                    title="Eliminar proceso"
-                                                >
-                                                    🗑️
-                                                </button>
+                                        <div style={{ display: 'flex', gap: '12px', marginTop: '4px', fontSize: '11px', color: '#64748b', flexWrap: 'wrap' }}>
+                                            {p.nroExpediente && <span>Exp: <strong>{p.nroExpediente}</strong></span>}
+                                            {p.nroMe && <span>ME: <strong>{p.nroMe}</strong></span>}
+                                            {m.totalRenglones > 0 && (
+                                                <span>Renglones: <strong>{m.renglonesIngresados}/{m.totalRenglones}</strong></span>
+                                            )}
+                                        </div>
+
+                                        {p.detalle && (
+                                            <div style={{ fontSize: '12px', color: '#1e293b', marginTop: '6px' }}>
+                                                {p.detalle}
                                             </div>
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
+                                        )}
+
+                                        {/* HIPERVÍNCULOS DE DOCUMENTACIÓN BASE DEL PROCESO (SOLO SI TIENEN URL) */}
+                                        {docBaseChips.length > 0 && (
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
+                                                {docBaseChips.map((ch, idx) => (
+                                                    <a key={idx} href={ch.url} target="_blank" rel="noreferrer" style={styles.hyperChip}>
+                                                        <span style={styles.hyperIcon}>🔗</span>
+                                                        <span>{ch.label}</span>
+                                                    </a>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* ACCIONES DEL PROCESO */}
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => toggleExpandirProceso(p._id)}
+                                            style={styles.btnToggleOc}
+                                        >
+                                            {estaExpandido ? '▲ Ocultar OC/OCA' : `▼ Ver OC/OCA (${ordenes.length})`}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => abrirModalEditar(p, 'PROCESO')}
+                                            style={styles.btnAccionEditar}
+                                        >
+                                            ✏️ Editar Proceso
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const copia = {
+                                                    ...p,
+                                                    ordenesCompra: [...ordenes, crearOcVacia(ordenes.length + 1)]
+                                                };
+                                                abrirModalEditar(copia, 'ORDENES', ordenes.length, 'DATOS_SPR');
+                                            }}
+                                            style={styles.btnAccionNuevaOc}
+                                        >
+                                            + OC/OCA
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleEliminarProceso(p._id, p.nroProceso)}
+                                            style={styles.btnAccionBorrar}
+                                            title="Eliminar proceso"
+                                        >
+                                            🗑️
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* DETALLE DE CADA OC / OCA INTERNA */}
+                                {estaExpandido && (
+                                    <div style={styles.ocListContainer}>
+                                        {ordenes.length === 0 ? (
+                                            <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+                                                Este proceso aún no tiene Órdenes de Compra (OC / OCA) cargadas. Use <strong>"+ OC/OCA"</strong> para agregar una.
+                                            </div>
+                                        ) : (
+                                            ordenes.map((oc, ocIdx) => {
+                                                const om = oc.metricas || {};
+                                                const alertasOc = om.alertas || [];
+                                                const ocCompleta = !!om.estaCompleta;
+                                                const sprLista = oc.solicitudesProvision || [];
+
+                                                return (
+                                                    <div key={ocIdx} style={styles.ocCard}>
+                                                        <div style={styles.ocCardTop}>
+                                                            <div style={{ flex: 1 }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                                    <span style={styles.ocTipoBadge}>
+                                                                        {oc.tipoDocumento || 'OC'}
+                                                                    </span>
+                                                                    <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                                                                        {oc.nroOrdenCompra || `Orden #${ocIdx + 1}`}
+                                                                    </strong>
+                                                                    {oc.proveedor && (
+                                                                        <span style={{ fontSize: '12px', color: '#475569' }}>
+                                                                            — {oc.proveedor}
+                                                                        </span>
+                                                                    )}
+                                                                    {Number(oc.prorrogaDias || 0) > 0 && (
+                                                                        <span style={styles.badgeProrroga}>
+                                                                            Prórroga: +{oc.prorrogaDias}d
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+
+                                                                {/* SPR DE ESTA OC / OCA */}
+                                                                {sprLista.length > 0 && (
+                                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                                                                        {sprLista.map((s, sIdx) => (
+                                                                            <span key={sIdx} style={styles.sprTag}>
+                                                                                SPR: <strong>{s.nroSolicitudProvision || `#${sIdx + 1}`}</strong>
+                                                                                {s.fecha ? ` (${String(s.fecha).substring(0, 10)})` : ''}
+                                                                            </span>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+
+                                                                {/* RENGLONES RESUMEN DE ESTA OC / OCA */}
+                                                                <div style={{ marginTop: '6px', fontSize: '11px', color: '#475569' }}>
+                                                                    {om.totalRenglones === 0 ? (
+                                                                        <span>Sin renglones cargados</span>
+                                                                    ) : (
+                                                                        <span>
+                                                                            Renglones: <strong>{om.renglonesIngresados}/{om.totalRenglones}</strong> ingresados
+                                                                            {om.renglonesPendientes > 0 ? ` (${om.renglonesPendientes} pendientes)` : ' (Completos)'}
+                                                                        </span>
+                                                                    )}
+                                                                    {!ocCompleta && om.diasRestantes !== null && om.diasRestantes !== undefined && (
+                                                                        <span style={{ marginLeft: '12px', fontWeight: 'bold', color: '#334155' }}>
+                                                                            • Restan: {om.diasRestantes} días
+                                                                        </span>
+                                                                    )}
+                                                                    {!ocCompleta && om.fechaVencimiento && (
+                                                                        <span style={{ marginLeft: '8px', color: '#64748b' }}>
+                                                                            (Vence: {new Date(om.fechaVencimiento).toLocaleDateString('es-AR')})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+
+                                                                {/* BOTONES CON ÍCONO DE HIPERVÍNCULO SOLO DE LO QUE ESTÁ CARGADO */}
+                                                                {renderHipervinculosOc(oc)}
+                                                            </div>
+
+                                                            {/* ALERTAS DE ESTA OC / OCA EN ORDEN DE PRIORIDAD */}
+                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end', minWidth: '150px' }}>
+                                                                {alertasOc.length === 0 ? (
+                                                                    <span style={styles.badgeGris}>Sin alerta</span>
+                                                                ) : (
+                                                                    alertasOc.map((al, aIdx) => (
+                                                                        <span
+                                                                            key={aIdx}
+                                                                            style={{
+                                                                                padding: '3px 8px',
+                                                                                borderRadius: '5px',
+                                                                                fontSize: '10px',
+                                                                                fontWeight: 'bold',
+                                                                                ...getEstiloAlerta(al.tono)
+                                                                            }}
+                                                                        >
+                                                                            {al.label}
+                                                                        </span>
+                                                                    ))
+                                                                )}
+
+                                                                <div style={{ display: 'flex', gap: '5px', marginTop: '6px' }}>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => abrirModalEditar(p, 'ORDENES', ocIdx, 'DATOS_SPR')}
+                                                                        style={styles.btnMiniEditarOc}
+                                                                    >
+                                                                        Gestionar OC/OCA
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => abrirModalEditar(p, 'ORDENES', ocIdx, 'CIERRE')}
+                                                                        style={styles.btnMiniCierreOc}
+                                                                    >
+                                                                        Cierre / Links
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })
                 )}
             </div>
 
             {/* ================================================================= */}
-            {/* MODAL DE CARGA / EDICIÓN / RENGLONES / CIERRE E INCUMPLIMIENTOS   */}
+            {/* MODAL DE CARGA / EDICIÓN DE PROCESO Y SUS OC / OCA / SPR          */}
             {/* ================================================================= */}
             {modalAbierto && (
                 <div style={styles.modalBackdrop}>
@@ -718,34 +960,27 @@ const CrePage = () => {
                             <button onClick={() => setModalAbierto(false)} style={styles.btnCerrarX}>✕</button>
                         </div>
 
-                        {/* PESTAÑAS DEL FORMULARIO */}
+                        {/* PESTAÑAS PRINCIPALES */}
                         <div style={styles.tabsBar}>
                             <button
                                 type="button"
-                                onClick={() => setTabActiva('GENERAL')}
-                                style={tabActiva === 'GENERAL' ? styles.tabActive : styles.tab}
+                                onClick={() => setTabActiva('PROCESO')}
+                                style={tabActiva === 'PROCESO' ? styles.tabActive : styles.tab}
                             >
-                                1. Datos COMPRAR y Plazos
+                                1. Datos del Proceso y Doc. Base
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setTabActiva('RENGLONES')}
-                                style={tabActiva === 'RENGLONES' ? styles.tabActive : styles.tab}
+                                onClick={() => setTabActiva('ORDENES')}
+                                style={tabActiva === 'ORDENES' ? styles.tabActive : styles.tab}
                             >
-                                2. Renglones ({formData.renglones.length})
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setTabActiva('CIERRE')}
-                                style={tabActiva === 'CIERRE' ? styles.tabActive : styles.tab}
-                            >
-                                3. Elevación, Cierre e Incumplimientos
+                                2. Órdenes de Compra / OCA y SPR ({formData.ordenesCompra.length})
                             </button>
                         </div>
 
                         <form onSubmit={handleGuardarProceso} style={styles.modalBody}>
-                            {/* TAB 1: DATOS GENERALES Y DOCUMENTACIÓN BASE */}
-                            {tabActiva === 'GENERAL' && (
+                            {/* TAB 1: DATOS GENERALES DEL PROCESO */}
+                            {tabActiva === 'PROCESO' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                                     <div style={styles.grid3}>
                                         <div>
@@ -759,28 +994,6 @@ const CrePage = () => {
                                                 style={{ ...styles.input, borderColor: '#1b3a57', fontWeight: 'bold' }}
                                             />
                                         </div>
-                                        <div>
-                                            <label style={styles.label}>Nro de Orden de Compra</label>
-                                            <input
-                                                type="text"
-                                                placeholder="Ej: 401-0456-OC26"
-                                                value={formData.nroOrdenCompra}
-                                                onChange={(e) => setFormData({ ...formData, nroOrdenCompra: e.target.value })}
-                                                style={styles.input}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label style={styles.label}>Nro Solicitud de Provisión (SPR)</label>
-                                            <input
-                                                type="text"
-                                                value={formData.nroSolicitudProvision}
-                                                onChange={(e) => setFormData({ ...formData, nroSolicitudProvision: e.target.value })}
-                                                style={styles.input}
-                                            />
-                                        </div>
-                                    </div>
-
-                                    <div style={styles.grid3}>
                                         <div>
                                             <label style={styles.label}>Nro de Expediente</label>
                                             <input
@@ -799,115 +1012,29 @@ const CrePage = () => {
                                                 style={styles.input}
                                             />
                                         </div>
-                                        <div>
-                                            <label style={styles.label}>Estado General</label>
-                                            <select
-                                                value={formData.estadoProceso}
-                                                onChange={(e) => setFormData({ ...formData, estadoProceso: e.target.value })}
-                                                style={styles.input}
-                                            >
-                                                <option value="EN_CURSO">En Curso</option>
-                                                <option value="CERRADO">Cerrado / Finalizado</option>
-                                                <option value="CON_INCUMPLIMIENTO">Con Incumplimiento</option>
-                                            </select>
-                                        </div>
                                     </div>
 
                                     <div>
-                                        <label style={styles.label}>Detalle de qué es el proceso</label>
+                                        <label style={styles.label}>Detalle del Proceso</label>
                                         <textarea
                                             rows={2}
-                                            placeholder="Descripción del objeto de la contratación..."
+                                            placeholder="Descripción general del proceso..."
                                             value={formData.detalle}
                                             onChange={(e) => setFormData({ ...formData, detalle: e.target.value })}
                                             style={styles.input}
                                         />
                                     </div>
 
-                                    {/* PLAZOS, PERFECCIONAMIENTO Y PRÓRROGA */}
+                                    {/* DOCUMENTACIÓN BASE */}
                                     <div style={styles.sectionBox}>
-                                        <div style={styles.sectionTitle}>⏱️ Plazo de Ejecución, Perfeccionamiento y Prórroga</div>
-                                        <div style={styles.grid3}>
-                                            <div>
-                                                <label style={styles.label}>Tipo de Documento</label>
-                                                <select
-                                                    value={formData.tipoDocumento}
-                                                    onChange={(e) => setFormData({ ...formData, tipoDocumento: e.target.value })}
-                                                    style={styles.input}
-                                                >
-                                                    <option value="OC">OC (Orden de Compra)</option>
-                                                    <option value="OCA">OCA (Orden de Compra Abierta)</option>
-                                                </select>
-                                            </div>
-                                            <div>
-                                                <label style={styles.label}>Fecha de Perfeccionamiento</label>
-                                                <input
-                                                    type="date"
-                                                    value={formData.fechaPerfeccionamiento}
-                                                    onChange={(e) => setFormData({ ...formData, fechaPerfeccionamiento: e.target.value })}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label style={styles.label}>Fecha Inicio Contrato</label>
-                                                <input
-                                                    type="date"
-                                                    value={formData.fechaInicioContrato}
-                                                    onChange={(e) => setFormData({ ...formData, fechaInicioContrato: e.target.value })}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                        </div>
-
-                                        <div style={{ ...styles.grid3, marginTop: '10px' }}>
-                                            <div>
-                                                <label style={styles.label}>Días que dura el contrato</label>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    placeholder="Ej: 30"
-                                                    value={formData.diasDuracion}
-                                                    onChange={(e) => setFormData({ ...formData, diasDuracion: e.target.value })}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label style={styles.label}>Prórroga (días)</label>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    placeholder="Ej: 10"
-                                                    value={formData.prorrogaDias}
-                                                    onChange={(e) => setFormData({ ...formData, prorrogaDias: e.target.value })}
-                                                    style={styles.input}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label style={styles.label}>Tipo de Días</label>
-                                                <select
-                                                    value={formData.tipoDias}
-                                                    onChange={(e) => setFormData({ ...formData, tipoDias: e.target.value })}
-                                                    style={styles.input}
-                                                >
-                                                    <option value="CORRIDOS">Días Corridos</option>
-                                                    <option value="HABILES">Días Hábiles</option>
-                                                </select>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* DOCUMENTACIÓN BASE CON LINKS A DRIVE */}
-                                    <div style={styles.sectionBox}>
-                                        <div style={styles.sectionTitle}>🔗 Documentación Base (Texto + Hipervínculo a Drive)</div>
-                                        
+                                        <div style={styles.sectionTitle}>🔗 Documentación Base del Proceso (Drive)</div>
                                         <div style={styles.grid2}>
                                             <div>
-                                                <label style={styles.label}>Pliego de Bases y Cláusulas Particulares (Nota/Texto)</label>
+                                                <label style={styles.label}>Pliego (Detalle / Nro)</label>
                                                 <input
                                                     type="text"
-                                                    placeholder="Detalle o nro de pliego..."
                                                     value={formData.pliegoBasesCondiciones.detalle}
-                                                    onChange={(e) => actualizarDocSimple('pliegoBasesCondiciones', 'detalle', e.target.value)}
+                                                    onChange={(e) => actualizarDocBaseProceso('pliegoBasesCondiciones', 'detalle', e.target.value)}
                                                     style={styles.input}
                                                 />
                                             </div>
@@ -917,7 +1044,7 @@ const CrePage = () => {
                                                     type="url"
                                                     placeholder="https://drive.google.com/..."
                                                     value={formData.pliegoBasesCondiciones.linkDrive}
-                                                    onChange={(e) => actualizarDocSimple('pliegoBasesCondiciones', 'linkDrive', e.target.value)}
+                                                    onChange={(e) => actualizarDocBaseProceso('pliegoBasesCondiciones', 'linkDrive', e.target.value)}
                                                     style={styles.input}
                                                 />
                                             </div>
@@ -925,12 +1052,11 @@ const CrePage = () => {
 
                                         <div style={{ ...styles.grid2, marginTop: '10px' }}>
                                             <div>
-                                                <label style={styles.label}>Resolución (Nro / Nota)</label>
+                                                <label style={styles.label}>Resolución (Detalle / Nro)</label>
                                                 <input
                                                     type="text"
-                                                    placeholder="Ej: RESOL-2026-..."
                                                     value={formData.resolucion.detalle}
-                                                    onChange={(e) => actualizarDocSimple('resolucion', 'detalle', e.target.value)}
+                                                    onChange={(e) => actualizarDocBaseProceso('resolucion', 'detalle', e.target.value)}
                                                     style={styles.input}
                                                 />
                                             </div>
@@ -940,26 +1066,24 @@ const CrePage = () => {
                                                     type="url"
                                                     placeholder="https://drive.google.com/..."
                                                     value={formData.resolucion.linkDrive}
-                                                    onChange={(e) => actualizarDocSimple('resolucion', 'linkDrive', e.target.value)}
+                                                    onChange={(e) => actualizarDocBaseProceso('resolucion', 'linkDrive', e.target.value)}
                                                     style={styles.input}
                                                 />
                                             </div>
                                         </div>
 
-                                        {/* ESPECIFICACIONES TÉCNICAS DINÁMICAS */}
-                                        <div style={{ marginTop: '14px', borderTop: '1px dashed #cbd5e1', paddingTop: '10px' }}>
+                                        <div style={{ marginTop: '12px', borderTop: '1px dashed #cbd5e1', paddingTop: '10px' }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                                                <span style={styles.label}>Especificaciones Técnicas / Memorias Descriptivas</span>
+                                                <span style={styles.label}>Especificaciones Técnicas</span>
                                                 <button type="button" onClick={agregarEspecificacion} style={styles.btnMiniAdd}>
-                                                    + Agregar Especificación Técnica
+                                                    + Agregar ET
                                                 </button>
                                             </div>
-
                                             {formData.especificacionesTecnicas.map((et, idx) => (
                                                 <div key={idx} style={{ display: 'flex', gap: '8px', marginBottom: '6px' }}>
                                                     <input
                                                         type="text"
-                                                        placeholder="Título / Descripción ET..."
+                                                        placeholder="Título ET..."
                                                         value={et.titulo}
                                                         onChange={(e) => actualizarEspecificacion(idx, 'titulo', e.target.value)}
                                                         style={{ ...styles.input, flex: 1 }}
@@ -979,126 +1103,381 @@ const CrePage = () => {
                                 </div>
                             )}
 
-                            {/* TAB 2: RENGLONES DEL CONTRATO */}
-                            {tabActiva === 'RENGLONES' && (
-                                <div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#1b3a57' }}>
-                                            Detalle de Renglones (Repuestos, Servicios, Bienes)
-                                        </span>
-                                        <button type="button" onClick={agregarRenglon} style={styles.btnMiniAdd}>
-                                            + Agregar Renglón
+                            {/* TAB 2: MÚLTIPLES OC / OCA Y SUS SPR */}
+                            {tabActiva === 'ORDENES' && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                    {/* SELECTOR DE OC / OCA */}
+                                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                        {formData.ordenesCompra.map((oc, idx) => {
+                                            const activa = idx === ocSeleccionadaIdx;
+                                            return (
+                                                <button
+                                                    key={idx}
+                                                    type="button"
+                                                    onClick={() => setOcSeleccionadaIdx(idx)}
+                                                    style={activa ? styles.ocSelectorActive : styles.ocSelector}
+                                                >
+                                                    {oc.tipoDocumento || 'OC'}: {oc.nroOrdenCompra || `#${idx + 1}`}
+                                                </button>
+                                            );
+                                        })}
+                                        <button type="button" onClick={agregarOrdenCompra} style={styles.btnMiniAdd}>
+                                            + Agregar OC / OCA
                                         </button>
                                     </div>
 
-                                    {formData.renglones.length === 0 ? (
-                                        <div style={{ padding: '30px', textAlign: 'center', backgroundColor: '#f8fafc', borderRadius: '6px', color: '#64748b' }}>
-                                            No hay renglones cargados aún. Presione "+ Agregar Renglón" para comenzar.
+                                    {!ocActual ? (
+                                        <div style={{ padding: '30px', textAlign: 'center', backgroundColor: '#f8fafc', borderRadius: '8px', color: '#64748b' }}>
+                                            No hay OC o OCA cargadas en este proceso. Haga clic en <strong>"+ Agregar OC / OCA"</strong>.
                                         </div>
                                     ) : (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                            {formData.renglones.map((r, idx) => (
-                                                <div key={idx} style={{ ...styles.renglonRow, flexWrap: 'wrap' }}>
-                                                    <div style={{ width: '75px' }}>
-                                                        <label style={styles.label}>Renglón</label>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Ej: 1"
-                                                            value={r.nroRenglon || ''}
-                                                            onChange={(e) => actualizarRenglon(idx, 'nroRenglon', e.target.value)}
-                                                            style={{ ...styles.input, textAlign: 'center' }}
-                                                        />
-                                                    </div>
+                                        <div style={styles.sectionBox}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                                                <div style={{ display: 'flex', gap: '6px' }}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSubTabOc('DATOS_SPR')}
+                                                        style={subTabOc === 'DATOS_SPR' ? styles.subTabActive : styles.subTab}
+                                                    >
+                                                        Plazos y SPR ({(ocActual.solicitudesProvision || []).length})
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSubTabOc('RENGLONES')}
+                                                        style={subTabOc === 'RENGLONES' ? styles.subTabActive : styles.subTab}
+                                                    >
+                                                        Renglones ({(ocActual.renglones || []).length})
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSubTabOc('CIERRE')}
+                                                        style={subTabOc === 'CIERRE' ? styles.subTabActive : styles.subTab}
+                                                    >
+                                                        Elevación, Cierre e Incumplimientos
+                                                    </button>
+                                                </div>
 
-                                                    <div style={{ width: '95px' }}>
-                                                        <label style={styles.label}>Alternativa</label>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Ej: Base / Alt 1"
-                                                            value={r.alternativa || ''}
-                                                            onChange={(e) => actualizarRenglon(idx, 'alternativa', e.target.value)}
-                                                            style={styles.input}
-                                                        />
-                                                    </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => eliminarOrdenCompra(ocSeleccionadaIdx)}
+                                                    style={styles.btnMiniDel}
+                                                >
+                                                    Quitar esta OC/OCA
+                                                </button>
+                                            </div>
 
-                                                    <div style={{ width: '130px' }}>
-                                                        <label style={styles.label}>Código Ítem</label>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Código"
-                                                            value={r.codigoItem || ''}
-                                                            onChange={(e) => actualizarRenglon(idx, 'codigoItem', e.target.value)}
-                                                            style={styles.input}
-                                                        />
-                                                    </div>
-
-                                                    <div style={{ flex: 2, minWidth: '180px' }}>
-                                                        <label style={styles.label}>Descripción</label>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Descripción del repuesto o servicio..."
-                                                            value={r.descripcion || ''}
-                                                            onChange={(e) => actualizarRenglon(idx, 'descripcion', e.target.value)}
-                                                            style={styles.input}
-                                                        />
-                                                    </div>
-
-                                                    <div style={{ width: '85px' }}>
-                                                        <label style={styles.label}>Cantidad</label>
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            value={r.cantidad ?? 1}
-                                                            onChange={(e) => actualizarRenglon(idx, 'cantidad', Number(e.target.value))}
-                                                            style={styles.input}
-                                                        />
-                                                    </div>
-
-                                                    <div style={{ flex: 1.5, minWidth: '150px' }}>
-                                                        <label style={styles.label}>Observaciones</label>
-                                                        <input
-                                                            type="text"
-                                                            placeholder="Observaciones..."
-                                                            value={r.observaciones || ''}
-                                                            onChange={(e) => actualizarRenglon(idx, 'observaciones', e.target.value)}
-                                                            style={styles.input}
-                                                        />
-                                                    </div>
-
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px' }}>
-                                                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                            {/* SUB-TAB 2A: DATOS DE OC/OCA, PLAZOS Y MÚLTIPLES SPR */}
+                                            {subTabOc === 'DATOS_SPR' && (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                                    <div style={styles.grid3}>
+                                                        <div>
+                                                            <label style={styles.label}>Tipo</label>
+                                                            <select
+                                                                value={ocActual.tipoDocumento || 'OC'}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'tipoDocumento', e.target.value)}
+                                                                style={styles.input}
+                                                            >
+                                                                <option value="OC">OC (Orden de Compra)</option>
+                                                                <option value="OCA">OCA (Orden de Compra Abierta)</option>
+                                                            </select>
+                                                        </div>
+                                                        <div>
+                                                            <label style={styles.label}>Nro de OC / OCA</label>
                                                             <input
-                                                                type="checkbox"
-                                                                checked={!!r.ingresado}
-                                                                onChange={(e) => actualizarRenglon(idx, 'ingresado', e.target.checked)}
+                                                                type="text"
+                                                                placeholder="Ej: 401-0456-OC26"
+                                                                value={ocActual.nroOrdenCompra || ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'nroOrdenCompra', e.target.value)}
+                                                                style={styles.input}
                                                             />
-                                                            Ingresado
-                                                        </label>
-                                                        <button type="button" onClick={() => eliminarRenglon(idx)} style={styles.btnMiniDel}>✕</button>
+                                                        </div>
+                                                        <div>
+                                                            <label style={styles.label}>Proveedor</label>
+                                                            <input
+                                                                type="text"
+                                                                placeholder="Razón social..."
+                                                                value={ocActual.proveedor || ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'proveedor', e.target.value)}
+                                                                style={styles.input}
+                                                            />
+                                                        </div>
+                                                    </div>
+
+                                                    <div style={styles.grid3}>
+                                                        <div>
+                                                            <label style={styles.label}>Fecha de Perfeccionamiento</label>
+                                                            <input
+                                                                type="date"
+                                                                value={ocActual.fechaPerfeccionamiento || ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'fechaPerfeccionamiento', e.target.value)}
+                                                                style={styles.input}
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label style={styles.label}>Fecha Inicio Contrato</label>
+                                                            <input
+                                                                type="date"
+                                                                value={ocActual.fechaInicioContrato || ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'fechaInicioContrato', e.target.value)}
+                                                                style={styles.input}
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label style={styles.label}>Tipo de Días</label>
+                                                            <select
+                                                                value={ocActual.tipoDias || 'CORRIDOS'}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'tipoDias', e.target.value)}
+                                                                style={styles.input}
+                                                            >
+                                                                <option value="CORRIDOS">Días Corridos</option>
+                                                                <option value="HABILES">Días Hábiles</option>
+                                                            </select>
+                                                        </div>
+                                                    </div>
+
+                                                    <div style={styles.grid2}>
+                                                        <div>
+                                                            <label style={styles.label}>Días de duración</label>
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                value={ocActual.diasDuracion ?? ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'diasDuracion', e.target.value)}
+                                                                style={styles.input}
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label style={styles.label}>Prórroga (días)</label>
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                value={ocActual.prorrogaDias ?? 0}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'prorrogaDias', e.target.value)}
+                                                                style={styles.input}
+                                                            />
+                                                        </div>
+                                                    </div>
+
+                                                    {/* MÚLTIPLES SOLICITUDES DE PROVISIÓN (SPR) */}
+                                                    <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '10px' }}>
+                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                                            <span style={styles.label}>Solicitudes de Provisión (SPR) en esta OC/OCA</span>
+                                                            <button type="button" onClick={() => agregarSprOc(ocSeleccionadaIdx)} style={styles.btnMiniAdd}>
+                                                                + Agregar SPR
+                                                            </button>
+                                                        </div>
+
+                                                        {(ocActual.solicitudesProvision || []).length === 0 ? (
+                                                            <div style={{ fontSize: '11px', color: '#94a3b8', fontStyle: 'italic' }}>
+                                                                Sin SPR cargadas. Use "+ Agregar SPR" para sumar una o más.
+                                                            </div>
+                                                        ) : (
+                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                                {(ocActual.solicitudesProvision || []).map((spr, sIdx) => (
+                                                                    <div key={sIdx} style={{ display: 'grid', gridTemplateColumns: '150px 140px 1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                                                                        <input
+                                                                            type="text"
+                                                                            placeholder="Nro SPR..."
+                                                                            value={spr.nroSolicitudProvision || ''}
+                                                                            onChange={(e) => actualizarSprOc(ocSeleccionadaIdx, sIdx, 'nroSolicitudProvision', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                        <input
+                                                                            type="date"
+                                                                            value={spr.fecha || ''}
+                                                                            onChange={(e) => actualizarSprOc(ocSeleccionadaIdx, sIdx, 'fecha', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                        <input
+                                                                            type="text"
+                                                                            placeholder="Detalle / Observación..."
+                                                                            value={spr.detalle || ''}
+                                                                            onChange={(e) => actualizarSprOc(ocSeleccionadaIdx, sIdx, 'detalle', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                        <input
+                                                                            type="url"
+                                                                            placeholder="Link Google Drive..."
+                                                                            value={spr.linkDrive || ''}
+                                                                            onChange={(e) => actualizarSprOc(ocSeleccionadaIdx, sIdx, 'linkDrive', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                        <button type="button" onClick={() => eliminarSprOc(ocSeleccionadaIdx, sIdx)} style={styles.btnMiniDel}>✕</button>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </div>
-                                            ))}
+                                            )}
+
+                                            {/* SUB-TAB 2B: RENGLONES DE LA OC / OCA */}
+                                            {subTabOc === 'RENGLONES' && (
+                                                <div>
+                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                                                        <span style={styles.label}>Renglones de esta OC / OCA</span>
+                                                        <button type="button" onClick={() => agregarRenglonOc(ocSeleccionadaIdx)} style={styles.btnMiniAdd}>
+                                                            + Agregar Renglón
+                                                        </button>
+                                                    </div>
+
+                                                    {(ocActual.renglones || []).length === 0 ? (
+                                                        <div style={{ padding: '20px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+                                                            Sin renglones cargados en esta OC/OCA.
+                                                        </div>
+                                                    ) : (
+                                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                                            {(ocActual.renglones || []).map((r, rIdx) => (
+                                                                <div key={rIdx} style={{ ...styles.renglonRow, flexWrap: 'wrap' }}>
+                                                                    <div style={{ width: '70px' }}>
+                                                                        <label style={styles.label}>Renglón</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={r.nroRenglon || ''}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'nroRenglon', e.target.value)}
+                                                                            style={{ ...styles.input, textAlign: 'center' }}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ width: '90px' }}>
+                                                                        <label style={styles.label}>Alternativa</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={r.alternativa || ''}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'alternativa', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ width: '120px' }}>
+                                                                        <label style={styles.label}>Código Ítem</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={r.codigoItem || ''}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'codigoItem', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ flex: 2, minWidth: '160px' }}>
+                                                                        <label style={styles.label}>Descripción</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={r.descripcion || ''}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'descripcion', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ width: '80px' }}>
+                                                                        <label style={styles.label}>Cantidad</label>
+                                                                        <input
+                                                                            type="number"
+                                                                            min="0"
+                                                                            value={r.cantidad ?? 1}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'cantidad', Number(e.target.value))}
+                                                                            style={styles.input}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ flex: 1.5, minWidth: '140px' }}>
+                                                                        <label style={styles.label}>Observaciones</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={r.observaciones || ''}
+                                                                            onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'observaciones', e.target.value)}
+                                                                            style={styles.input}
+                                                                        />
+                                                                    </div>
+                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px' }}>
+                                                                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 'bold', color: r.ingresado ? '#16a34a' : '#64748b', cursor: 'pointer' }}>
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                checked={!!r.ingresado}
+                                                                                onChange={(e) => actualizarRenglonOc(ocSeleccionadaIdx, rIdx, 'ingresado', e.target.checked)}
+                                                                            />
+                                                                            Ingresado
+                                                                        </label>
+                                                                        <button type="button" onClick={() => eliminarRenglonOc(ocSeleccionadaIdx, rIdx)} style={styles.btnMiniDel}>✕</button>
+                                                                    </div>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {/* SUB-TAB 2C: ELEVACIÓN, CIERRE E INCUMPLIMIENTOS (MÚLTIPLES CARGAS POR DÍA) */}
+                                            {subTabOc === 'CIERRE' && (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                                    {['CIERRE', 'INCUMPLIMIENTO'].map(grupo => (
+                                                        <div
+                                                            key={grupo}
+                                                            style={grupo === 'INCUMPLIMIENTO'
+                                                                ? { padding: '10px', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca' }
+                                                                : {}}
+                                                        >
+                                                            <div style={{ ...styles.sectionTitle, color: grupo === 'INCUMPLIMIENTO' ? '#991b1b' : '#1b3a57' }}>
+                                                                {grupo === 'CIERRE'
+                                                                    ? '📋 Documentación de Elevación y Cierre (Múltiples cargas en distintos días)'
+                                                                    : '⚠️ Incumplimientos'}
+                                                            </div>
+
+                                                            {RUBROS_CIERRE.filter(r => r.grupo === grupo).map(({ key, label }) => {
+                                                                const entradas = ocActual.cierre?.[key] || [];
+                                                                return (
+                                                                    <div key={key} style={{ marginBottom: '10px', paddingBottom: '8px', borderBottom: '1px dashed #cbd5e1' }}>
+                                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                                                                            <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#334155' }}>
+                                                                                {label} ({entradas.length})
+                                                                            </span>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => agregarEntradaRubroOc(ocSeleccionadaIdx, key)}
+                                                                                style={styles.btnMiniAdd}
+                                                                            >
+                                                                                + Agregar {label.split(' ')[0]}
+                                                                            </button>
+                                                                        </div>
+
+                                                                        {entradas.map((item, idx) => (
+                                                                            <div key={idx} style={{ display: 'grid', gridTemplateColumns: '140px 1.2fr 1.2fr auto', gap: '8px', alignItems: 'center', marginBottom: '6px' }}>
+                                                                                <input
+                                                                                    type="date"
+                                                                                    value={item.fecha || ''}
+                                                                                    onChange={(e) => actualizarEntradaRubroOc(ocSeleccionadaIdx, key, idx, 'fecha', e.target.value)}
+                                                                                    style={styles.input}
+                                                                                />
+                                                                                <input
+                                                                                    type="text"
+                                                                                    placeholder="Detalle / Nro / Observación..."
+                                                                                    value={item.detalle || ''}
+                                                                                    onChange={(e) => actualizarEntradaRubroOc(ocSeleccionadaIdx, key, idx, 'detalle', e.target.value)}
+                                                                                    style={styles.input}
+                                                                                />
+                                                                                <input
+                                                                                    type="url"
+                                                                                    placeholder="Link Google Drive..."
+                                                                                    value={item.linkDrive || ''}
+                                                                                    onChange={(e) => actualizarEntradaRubroOc(ocSeleccionadaIdx, key, idx, 'linkDrive', e.target.value)}
+                                                                                    style={styles.input}
+                                                                                />
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => eliminarEntradaRubroOc(ocSeleccionadaIdx, key, idx)}
+                                                                                    style={styles.btnMiniDel}
+                                                                                >
+                                                                                    ✕
+                                                                                </button>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                 </div>
                             )}
 
-                            {/* TAB 3: ELEVACIÓN, CIERRE E INCUMPLIMIENTOS */}
-                            {tabActiva === 'CIERRE' && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                    <div style={styles.sectionBox}>
-                                        <div style={styles.sectionTitle}>📋 Documentación de Recepción, Elevación y Cierre (Múltiples cargas por día)</div>
-                                        {renderBloqueRubros('CIERRE')}
-                                    </div>
-
-                                    <div style={{ ...styles.sectionBox, borderColor: '#fca5a5', backgroundColor: '#fef2f2' }}>
-                                        <div style={{ ...styles.sectionTitle, color: '#991b1b' }}>⚠️ Gestión de Incumplimientos</div>
-                                        {renderBloqueRubros('INCUMPLIMIENTO')}
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* PIE DEL MODAL */}
                             <div style={styles.modalFooter}>
                                 <button type="button" onClick={() => setModalAbierto(false)} style={styles.btnSecundario}>
                                     Cancelar
@@ -1116,7 +1495,6 @@ const CrePage = () => {
 };
 
 const styles = {
-    /* GATE / SELECTOR CRE-A y CRE-B */
     gateContainer: { minHeight: 'calc(100vh - 65px)', backgroundColor: '#f1f5f9', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '30px' },
     gateHeader: { textAlign: 'center', marginBottom: '35px' },
     gateTitle: { margin: 0, fontSize: '24px', color: '#1b3a57', fontWeight: 'bold', letterSpacing: '0.5px' },
@@ -1128,42 +1506,46 @@ const styles = {
     squareDesc: { fontSize: '13px', color: '#64748b', lineHeight: '1.4', marginBottom: '22px' },
     squareAction: { fontSize: '12px', fontWeight: 'bold', color: '#0284c7', backgroundColor: '#f0f9ff', padding: '8px 16px', borderRadius: '8px' },
 
-    /* PIN MODAL */
     pinModal: { backgroundColor: 'white', padding: '28px', borderRadius: '12px', width: '340px', textAlign: 'center', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' },
     pinInput: { width: '100%', padding: '12px', fontSize: '24px', letterSpacing: '8px', textAlign: 'center', border: '2px solid #cbd5e1', borderRadius: '8px', boxSizing: 'border-box' },
     pinError: { color: '#dc2626', fontSize: '12px', fontWeight: 'bold', marginTop: '8px' },
 
-    /* PANEL INTERNO */
     panelContainer: { padding: '25px', backgroundColor: '#f1f5f9', minHeight: 'calc(100vh - 65px)' },
     topBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px', backgroundColor: 'white', padding: '16px 20px', borderRadius: '10px', marginBottom: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' },
     comisionPill: { backgroundColor: '#1b3a57', color: 'white', fontWeight: 'bold', fontSize: '13px', padding: '4px 10px', borderRadius: '6px' },
-    searchInput: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', width: '240px' },
+    searchInput: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', width: '250px' },
     btnAgregarProceso: { backgroundColor: '#16a34a', color: 'white', border: 'none', padding: '9px 16px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
     btnSalir: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', padding: '9px 14px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
 
-    /* TABLA */
-    tableCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 6px rgba(0,0,0,0.05)', overflowX: 'auto' },
-    table: { width: '100%', borderCollapse: 'collapse', textAlign: 'left' },
-    theadRow: { backgroundColor: '#1b3a57', color: 'white' },
-    th: { padding: '12px 14px', fontSize: '12px', fontWeight: 'bold' },
-    tr: { borderBottom: '1px solid #e2e8f0' },
-    td: { padding: '12px 14px', fontSize: '12px', verticalAlign: 'middle' },
-    subDato: { fontSize: '11px', color: '#64748b', marginTop: '2px' },
-    linkChip: { display: 'inline-block', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', textDecoration: 'none', fontWeight: 'bold' },
+    tableCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 6px rgba(0,0,0,0.05)' },
+    procesoCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 6px rgba(0,0,0,0.06)', border: '1px solid #e2e8f0', overflow: 'hidden' },
+    procesoHeader: { padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', backgroundColor: '#ffffff' },
+    procesoTitle: { fontSize: '16px', fontWeight: '900', color: '#1b3a57' },
 
-    /* BADGES ALERTA */
-    badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    ocListContainer: { backgroundColor: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '14px 20px', display: 'flex', flexDirection: 'column', gap: '10px' },
+    ocCard: { backgroundColor: 'white', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px' },
+    ocCardTop: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px', flexWrap: 'wrap' },
+    ocTipoBadge: { backgroundColor: '#1b3a57', color: 'white', fontSize: '10px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '4px' },
+    sprTag: { backgroundColor: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', fontSize: '11px', padding: '2px 7px', borderRadius: '4px' },
 
-    /* BOTONES ACCION TABLA */
-    btnAccionEditar: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
-    btnAccionCierre: { backgroundColor: '#f3e8ff', color: '#6b21a8', border: '1px solid #e9d5ff', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
-    btnAccionBorrar: { backgroundColor: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '5px 8px', borderRadius: '5px', fontSize: '11px', cursor: 'pointer' },
+    hyperChip: { display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', textDecoration: 'none', fontWeight: 'bold' },
+    hyperIcon: { fontSize: '12px' },
 
-    /* MODAL FORMULARIO */
+    badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeNeutro: { backgroundColor: '#e2e8f0', color: '#334155', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeProrroga: { backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d', padding: '2px 7px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold' },
+    badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '3px 8px', borderRadius: '6px', fontSize: '10px', fontWeight: 'bold' },
+
+    btnToggleOc: { backgroundColor: '#f1f5f9', color: '#1b3a57', border: '1px solid #cbd5e1', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnAccionEditar: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnAccionNuevaOc: { backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    btnAccionBorrar: { backgroundColor: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '6px 8px', borderRadius: '6px', fontSize: '11px', cursor: 'pointer' },
+    btnMiniEditarOc: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '4px 8px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold', cursor: 'pointer' },
+    btnMiniCierreOc: { backgroundColor: '#f3e8ff', color: '#6b21a8', border: '1px solid #e9d5ff', padding: '4px 8px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold', cursor: 'pointer' },
+
     modalBackdrop: { position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '15px' },
-    modalLarge: { backgroundColor: 'white', borderRadius: '12px', width: '100%', maxWidth: '880px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' },
+    modalLarge: { backgroundColor: 'white', borderRadius: '12px', width: '100%', maxWidth: '920px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' },
     modalHeader: { padding: '16px 22px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#f8fafc' },
     btnCerrarX: { background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#64748b' },
     tabsBar: { display: 'flex', borderBottom: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', padding: '0 15px' },
@@ -1172,14 +1554,18 @@ const styles = {
     modalBody: { padding: '20px', overflowY: 'auto', flex: 1 },
     modalFooter: { padding: '14px 20px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '15px' },
 
-    /* FORM CONTROLS */
+    ocSelector: { backgroundColor: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', padding: '6px 12px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    ocSelectorActive: { backgroundColor: '#1b3a57', color: 'white', border: '1px solid #1b3a57', padding: '6px 12px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    subTab: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+    subTabActive: { backgroundColor: '#0284c7', color: 'white', border: 'none', padding: '5px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
+
     grid2: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' },
     grid3: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' },
     label: { display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#334155', marginBottom: '4px' },
     input: { width: '100%', padding: '7px 10px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box' },
     sectionBox: { backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px' },
     sectionTitle: { fontSize: '12px', fontWeight: 'bold', color: '#1b3a57', marginBottom: '10px' },
-    renglonRow: { display: 'flex', gap: '8px', alignItems: 'center', backgroundColor: '#f8fafc', padding: '8px', borderRadius: '6px', border: '1px solid #e2e8f0' },
+    renglonRow: { display: 'flex', gap: '8px', alignItems: 'center', backgroundColor: '#ffffff', padding: '8px', borderRadius: '6px', border: '1px solid #e2e8f0' },
     btnMiniAdd: { backgroundColor: '#0284c7', color: 'white', border: 'none', padding: '5px 10px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
     btnMiniDel: { backgroundColor: '#fee2e2', color: '#dc2626', border: 'none', padding: '5px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
     btnPrimario: { backgroundColor: '#1b3a57', color: 'white', border: 'none', padding: '9px 18px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer', flex: 1, maxWidth: '180px' },

@@ -19,34 +19,52 @@ const tieneAlgunLinkCargado = (rubro) => {
 };
 
 /**
- * Helper: Calcula plazos (incluyendo prórroga), renglones y alertas ordenadas por prioridad
+ * Helper: Verifica si existe al menos una Solicitud de Provisión (SPR) cargada
  */
-const calcularMetricasProceso = (procesoDoc) => {
-    const p = procesoDoc.toObject ? procesoDoc.toObject() : { ...procesoDoc };
+const tieneAlgunaSprCargada = (oc) => {
+    const lista = Array.isArray(oc.solicitudesProvision) ? oc.solicitudesProvision : [];
+    const tieneEnArreglo = lista.some(
+        spr => spr && (
+            (spr.nroSolicitudProvision && String(spr.nroSolicitudProvision).trim().length > 0) ||
+            (spr.linkDrive && String(spr.linkDrive).trim().length > 0)
+        )
+    );
+    if (tieneEnArreglo) return true;
+    return Boolean(oc.nroSolicitudProvision && String(oc.nroSolicitudProvision).trim().length > 0);
+};
 
-    // 1. Resumen de Renglones
-    const totalRenglones = Array.isArray(p.renglones) ? p.renglones.length : 0;
+/**
+ * Helper: Calcula métricas, plazos, prórroga, renglones y alertas de una OC / OCA individual
+ */
+const calcularMetricasOrdenCompra = (ocDoc) => {
+    const oc = ocDoc.toObject ? ocDoc.toObject() : { ...ocDoc };
+
+    // 1. Renglones de la OC / OCA
+    const renglones = Array.isArray(oc.renglones) ? oc.renglones : [];
+    const totalRenglones = renglones.length;
     const renglonesIngresados = totalRenglones > 0
-        ? p.renglones.filter(r => r.ingresado || (r.cantidad > 0 && Number(r.cantidadIngresada || 0) >= Number(r.cantidad))).length
+        ? renglones.filter(
+            r => r.ingresado || (r.cantidad > 0 && Number(r.cantidadIngresada || 0) >= Number(r.cantidad))
+        ).length
         : 0;
     const renglonesPendientes = totalRenglones - renglonesIngresados;
     const renglonesCompletos = totalRenglones > 0 && renglonesPendientes === 0;
 
-    // 2. Cálculo de Vencimiento (sumando prórroga) y Días Restantes
+    // 2. Plazo, prórroga y días restantes de la OC / OCA
     let fechaVencimiento = null;
     let diasRestantes = null;
 
-    const fechaBase = p.fechaInicioContrato || p.fechaPerfeccionamiento;
-    const prorroga = Number(p.prorrogaDias || 0);
-    const duracionTotal = (p.diasDuracion !== null && p.diasDuracion !== undefined && p.diasDuracion !== '')
-        ? Number(p.diasDuracion) + prorroga
+    const fechaBase = oc.fechaInicioContrato || oc.fechaPerfeccionamiento;
+    const prorroga = Number(oc.prorrogaDias || 0);
+    const duracionTotal = (oc.diasDuracion !== null && oc.diasDuracion !== undefined && oc.diasDuracion !== '')
+        ? Number(oc.diasDuracion) + prorroga
         : null;
 
     if (fechaBase && duracionTotal !== null) {
         const inicio = new Date(fechaBase);
         const venc = new Date(inicio);
 
-        if (p.tipoDias === 'HABILES') {
+        if (oc.tipoDias === 'HABILES') {
             let agregados = 0;
             while (agregados < duracionTotal) {
                 venc.setDate(venc.getDate() + 1);
@@ -70,12 +88,12 @@ const calcularMetricasProceso = (procesoDoc) => {
         diasRestantes = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
     }
 
-    // 3. Evaluación de condiciones (siempre teniendo en cuenta el link de Drive)
-    const tipoDoc = (p.tipoDocumento || 'OC').toUpperCase();
-    const tienePerfeccionamiento = Boolean(p.fechaPerfeccionamiento);
-    const tieneSpr = Boolean(p.nroSolicitudProvision && String(p.nroSolicitudProvision).trim());
+    // 3. Condiciones de estado y alertas (siempre validando links donde corresponde)
+    const tipoDoc = (oc.tipoDocumento || 'OC').toUpperCase();
+    const tienePerfeccionamiento = Boolean(oc.fechaPerfeccionamiento);
+    const tieneSpr = tieneAlgunaSprCargada(oc);
 
-    const cierre = p.cierre || {};
+    const cierre = oc.cierre || {};
     const tieneActaIncumplimiento = tieneAlgunLinkCargado(cierre.actaIncumplimiento);
     const tieneNotifIncumplimiento = tieneAlgunLinkCargado(cierre.notificacionIncumplimiento);
     const tieneEmail = tieneAlgunLinkCargado(cierre.comunicacionesEmail);
@@ -88,10 +106,10 @@ const calcularMetricasProceso = (procesoDoc) => {
         tieneAlgunLinkCargado(cierre.cap) ||
         tieneAlgunLinkCargado(cierre.planillaIngreso);
 
+    const estaCompleta = tieneGde && renglonesCompletos;
     const alertas = [];
 
-    // Si tiene link de GDE y los renglones están completos -> Finalizado (Completo)
-    if (tieneGde && renglonesCompletos) {
+    if (estaCompleta) {
         alertas.push({ codigo: 'COMPLETO', label: 'Completo', tono: 'verde_fuerte', prioridad: 9 });
     } else {
         // Prioridad 1: Incumplimiento (link de Acta de Incumplimiento cargado)
@@ -114,7 +132,7 @@ const calcularMetricasProceso = (procesoDoc) => {
             alertas.push({ codigo: 'ENVIAR_EMAIL', label: 'Enviar Email', tono: 'naranja', prioridad: 4 });
         }
 
-        // Prioridad 5: Incompleto (hay renglones sin ingresar)
+        // Prioridad 5: Incompleto (hay renglones sin ingresar en la OC/OCA)
         if (renglonesPendientes > 0) {
             alertas.push({ codigo: 'INCOMPLETO', label: 'Incompleto', tono: 'amarillo', prioridad: 5 });
         }
@@ -136,18 +154,73 @@ const calcularMetricasProceso = (procesoDoc) => {
     }
 
     alertas.sort((a, b) => a.prioridad - b.prioridad);
-    const alertaPrincipal = alertas.length > 0 ? alertas[0] : null;
 
     return {
-        ...p,
+        ...oc,
         metricas: {
             totalRenglones,
             renglonesIngresados,
             renglonesPendientes,
+            renglonesCompletos,
+            totalSpr: Array.isArray(oc.solicitudesProvision) ? oc.solicitudesProvision.length : 0,
+            tieneGde,
+            estaCompleta,
             fechaVencimiento,
             diasRestantes,
             alertas,
-            alertaPrincipal
+            alertaPrincipal: alertas.length > 0 ? alertas[0] : null
+        }
+    };
+};
+
+/**
+ * Helper: Calcula métricas consolidadas del Proceso y de cada OC / OCA interna
+ */
+const calcularMetricasProceso = (procesoDoc) => {
+    const p = procesoDoc.toObject ? procesoDoc.toObject() : { ...procesoDoc };
+
+    const ordenesRaw = Array.isArray(p.ordenesCompra) ? p.ordenesCompra : [];
+    const ordenesCalculadas = ordenesRaw.map(calcularMetricasOrdenCompra);
+
+    const totalOrdenes = ordenesCalculadas.length;
+    const ordenesCompletas = ordenesCalculadas.filter(oc => oc.metricas.estaCompleta).length;
+    const ordenesPendientes = totalOrdenes - ordenesCompletas;
+
+    // Estado macro del Proceso: COMPLETO si tiene OC/OCA y todas están completas; sino INCOMPLETO
+    const estadoGeneralProceso = (totalOrdenes > 0 && ordenesCompletas === totalOrdenes)
+        ? 'COMPLETO'
+        : 'INCOMPLETO';
+
+    const totalRenglones = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.totalRenglones, 0);
+    const renglonesIngresados = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesIngresados, 0);
+    const renglonesPendientes = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesPendientes, 0);
+    const totalSpr = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.totalSpr, 0);
+
+    // Recolectar alertas de las OC/OCA ordenadas por prioridad para resumen rápido si se necesita
+    const alertasConsolidado = [];
+    ordenesCalculadas.forEach(oc => {
+        (oc.metricas.alertas || []).forEach(al => {
+            alertasConsolidado.push({
+                ...al,
+                nroOrdenCompra: oc.nroOrdenCompra || oc.tipoDocumento
+            });
+        });
+    });
+    alertasConsolidado.sort((a, b) => a.prioridad - b.prioridad);
+
+    return {
+        ...p,
+        ordenesCompra: ordenesCalculadas,
+        estadoGeneralProceso,
+        metricas: {
+            totalOrdenes,
+            ordenesCompletas,
+            ordenesPendientes,
+            totalRenglones,
+            renglonesIngresados,
+            renglonesPendientes,
+            totalSpr,
+            alertasConsolidado
         }
     };
 };

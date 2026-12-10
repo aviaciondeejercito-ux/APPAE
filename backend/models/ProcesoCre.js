@@ -1,19 +1,27 @@
 const mongoose = require('mongoose');
 
-// Sub-esquema para cada carga individual (permite múltiples remitos, actas, GDE, etc. en distintas fechas)
+// Sub-esquema para cada carga individual con hipervínculo a Google Drive
 const EntradaDocumentoDriveSchema = new mongoose.Schema({
     detalle: { type: String, trim: true, default: '' },
     linkDrive: { type: String, trim: true, default: '' },
     fecha: { type: Date, default: null }
 });
 
-// Sub-esquema para Especificaciones Técnicas / Memorias Descriptivas (cantidad ilimitada)
+// Sub-esquema para Especificaciones Técnicas / Memorias Descriptivas del Proceso
 const EspecificacionTecnicaSchema = new mongoose.Schema({
     titulo: { type: String, trim: true, default: '' },
     linkDrive: { type: String, trim: true, default: '' }
 });
 
-// Sub-esquema para los Renglones del Contrato (repuestos, servicios, bienes)
+// Sub-esquema para Solicitudes de Provisión (SPR) asociadas a una OC / OCA
+const SolicitudProvisionSchema = new mongoose.Schema({
+    nroSolicitudProvision: { type: String, trim: true, default: '' },
+    fecha: { type: Date, default: null },
+    detalle: { type: String, trim: true, default: '' },
+    linkDrive: { type: String, trim: true, default: '' }
+});
+
+// Sub-esquema para los Renglones de cada OC / OCA
 const RenglonCreSchema = new mongoose.Schema({
     nroRenglon: { type: String, trim: true, default: '' },
     alternativa: { type: String, trim: true, default: '' },
@@ -25,22 +33,8 @@ const RenglonCreSchema = new mongoose.Schema({
     observaciones: { type: String, trim: true, default: '' }
 });
 
-const ProcesoCreSchema = new mongoose.Schema({
-    // Identificador interno de comisión para aislamiento total entre CRE-A y CRE-B
-    comision: {
-        type: String,
-        enum: ['CRE-A', 'CRE-B'],
-        required: [true, 'La comisión (CRE-A o CRE-B) es obligatoria'],
-        index: true
-    },
-
-    // --- 1. DATOS DEL PORTAL COMPRAR ---
-    // ÚNICO CAMPO OBLIGATORIO PARA CREAR Y GUARDAR EL PROCESO
-    nroProceso: {
-        type: String,
-        required: [true, 'El Número de Proceso es obligatorio'],
-        trim: true
-    },
+// Sub-esquema para cada OC o OCA dentro del Proceso
+const OrdenCompraCreSchema = new mongoose.Schema({
     tipoDocumento: {
         type: String,
         enum: ['OC', 'OCA'],
@@ -51,42 +45,24 @@ const ProcesoCreSchema = new mongoose.Schema({
         trim: true,
         default: ''
     },
-    nroSolicitudProvision: {
+    proveedor: {
         type: String,
         trim: true,
         default: ''
     },
-    nroExpediente: {
-        type: String,
-        trim: true,
-        default: ''
-    },
-    detalle: {
-        type: String,
-        trim: true,
-        default: ''
-    },
-    nroMe: {
+    observaciones: {
         type: String,
         trim: true,
         default: ''
     },
 
-    // --- 2. DOCUMENTACIÓN BASE (HIPERVÍNCULOS A DRIVE) ---
-    especificacionesTecnicas: {
-        type: [EspecificacionTecnicaSchema],
+    // Múltiples Solicitudes de Provisión (SPR) dentro de esta OC / OCA
+    solicitudesProvision: {
+        type: [SolicitudProvisionSchema],
         default: []
     },
-    pliegoBasesCondiciones: {
-        type: EntradaDocumentoDriveSchema,
-        default: () => ({})
-    },
-    resolucion: {
-        type: EntradaDocumentoDriveSchema,
-        default: () => ({})
-    },
 
-    // --- 3. PLAZOS, PRÓRROGA Y ALERTAS DE VENCIMIENTO ---
+    // Plazos, perfeccionamiento y prórroga propios de esta OC / OCA
     fechaPerfeccionamiento: {
         type: Date,
         default: null
@@ -109,13 +85,13 @@ const ProcesoCreSchema = new mongoose.Schema({
         default: 'CORRIDOS'
     },
 
-    // --- 4. RENGLONES DEL CONTRATO ---
+    // Renglones adjudicados en esta OC / OCA
     renglones: {
         type: [RenglonCreSchema],
         default: []
     },
 
-    // --- 5. ELEVACIÓN, CIERRE E INCUMPLIMIENTOS (MÚLTIPLES CARGAS PERMITIDAS) ---
+    // Elevación, Cierre e Incumplimientos propios de esta OC / OCA (múltiples cargas por rubro)
     cierre: {
         actaCre: { type: [EntradaDocumentoDriveSchema], default: [] },
         remito: { type: [EntradaDocumentoDriveSchema], default: [] },
@@ -124,18 +100,65 @@ const ProcesoCreSchema = new mongoose.Schema({
         gde: { type: [EntradaDocumentoDriveSchema], default: [] },
         comunicacionesEmail: { type: [EntradaDocumentoDriveSchema], default: [] },
 
-        // Bloque específico de Incumplimientos
         notificacionIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] },
         actaIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] },
         elevacionIncumplimiento: { type: [EntradaDocumentoDriveSchema], default: [] }
+    }
+});
+
+const ProcesoCreSchema = new mongoose.Schema({
+    // Identificador interno de comisión para aislamiento total entre CRE-A y CRE-B
+    comision: {
+        type: String,
+        enum: ['CRE-A', 'CRE-B'],
+        required: [true, 'La comisión (CRE-A o CRE-B) es obligatoria'],
+        index: true
     },
 
-    // --- 6. ESTADO GENERAL Y AUDITORÍA ---
-    estadoProceso: {
+    // --- 1. DATOS GENERALES DEL PROCESO (COMPRAR) ---
+    // ÚNICO CAMPO OBLIGATORIO PARA CREAR Y GUARDAR EL PROCESO
+    nroProceso: {
         type: String,
-        enum: ['EN_CURSO', 'CERRADO', 'CON_INCUMPLIMIENTO'],
-        default: 'EN_CURSO'
+        required: [true, 'El Número de Proceso es obligatorio'],
+        trim: true
     },
+    nroExpediente: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    nroMe: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    detalle: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+
+    // --- 2. DOCUMENTACIÓN BASE DEL PROCESO (HIPERVÍNCULOS A DRIVE) ---
+    especificacionesTecnicas: {
+        type: [EspecificacionTecnicaSchema],
+        default: []
+    },
+    pliegoBasesCondiciones: {
+        type: EntradaDocumentoDriveSchema,
+        default: () => ({})
+    },
+    resolucion: {
+        type: EntradaDocumentoDriveSchema,
+        default: () => ({})
+    },
+
+    // --- 3. MÚLTIPLES ÓRDENES DE COMPRA (OC / OCA) ---
+    ordenesCompra: {
+        type: [OrdenCompraCreSchema],
+        default: []
+    },
+
+    // --- 4. AUDITORÍA ---
     creadoPor: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
