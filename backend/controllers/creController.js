@@ -19,6 +19,27 @@ const tieneAlgunLinkCargado = (rubro) => {
 };
 
 /**
+ * Helper: Verifica si un rubro documental tiene entradas cargadas (con link o registro).
+ */
+const tieneRegistrosRubro = (rubro) => {
+    if (!rubro) return false;
+    if (Array.isArray(rubro)) {
+        return rubro.some(
+            item => item && (
+                (item.linkDrive && String(item.linkDrive).trim().length > 0) ||
+                (item.detalle && String(item.detalle).trim().length > 0) ||
+                Boolean(item.fecha)
+            )
+        );
+    }
+    return Boolean(
+        (rubro.linkDrive && String(rubro.linkDrive).trim().length > 0) ||
+        (rubro.detalle && String(rubro.detalle).trim().length > 0) ||
+        Boolean(rubro.fecha)
+    );
+};
+
+/**
  * Helper: Verifica si existe al menos una Solicitud de Provisión (SPR) cargada
  */
 const tieneAlgunaSprCargada = (oc) => {
@@ -97,14 +118,15 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
 
     const tieneProrroga = tieneFechaProrroga || Number(oc.prorrogaDias || 0) > 0;
 
-    // 3. Condiciones de estado y alertas (siempre validando links donde corresponde)
+    // 3. Condiciones de estado y alertas
     const tipoDoc = (oc.tipoDocumento || 'OC').toUpperCase();
     const tienePerfeccionamiento = Boolean(oc.fechaPerfeccionamiento);
     const tieneSpr = tieneAlgunaSprCargada(oc);
 
     const cierre = oc.cierre || {};
-    const tieneActaIncumplimiento = tieneAlgunLinkCargado(cierre.actaIncumplimiento);
-    const tieneNotifIncumplimiento = tieneAlgunLinkCargado(cierre.notificacionIncumplimiento);
+    const tieneNotifIncumplimiento =
+        tieneAlgunLinkCargado(cierre.notificacionIncumplimiento) ||
+        tieneRegistrosRubro(cierre.notificacionIncumplimiento);
     const tieneEmail = tieneAlgunLinkCargado(cierre.comunicacionesEmail);
     const tieneGde = tieneAlgunLinkCargado(cierre.gde);
 
@@ -115,49 +137,106 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
         tieneAlgunLinkCargado(cierre.planillaIngreso);
 
     const estaCompleta = tieneGde && renglonesCompletos;
+    const plazoVencido = !estaCompleta && typeof diasRestantes === 'number' && diasRestantes < 0;
+    const porVencerSieteDias =
+        !estaCompleta &&
+        typeof diasRestantes === 'number' &&
+        diasRestantes >= 0 &&
+        diasRestantes <= 7;
+
     const alertas = [];
 
     if (estaCompleta) {
-        alertas.push({ codigo: 'COMPLETO', label: 'Completo', tono: 'verde_fuerte', prioridad: 9 });
+        alertas.push({ codigo: 'COMPLETO', label: 'Completo', tono: 'verde_fuerte', prioridad: 10 });
     } else {
-        // Prioridad 1: Incumplimiento (link de Acta de Incumplimiento cargado)
-        if (tieneActaIncumplimiento) {
-            alertas.push({ codigo: 'INCUMPLIMIENTO', label: 'Incumplimiento', tono: 'rojo_fuerte', prioridad: 1 });
-        }
-
-        // Prioridad 2: Notificación de Incumplimiento (link cargado)
+        // Prioridad 1: Notificación de Incumplimiento ya efectuada -> cartel negro
         if (tieneNotifIncumplimiento) {
-            alertas.push({ codigo: 'NOTIF_INCUMPLIMIENTO', label: 'Notificación de Incumplimiento', tono: 'rojo', prioridad: 2 });
+            alertas.push({
+                codigo: 'NOTIF_INCUMPLIMIENTO',
+                label: 'Notificación de Incumplimiento',
+                tono: 'negro',
+                prioridad: 1
+            });
         }
 
-        // Prioridad 3: Continúa con intimación (link de email cargado + prórroga)
+        // Prioridad 2: Plazo vencido sin cerrar (y sin notificación aún) -> incumplimiento en rojo
+        if (plazoVencido && !tieneNotifIncumplimiento) {
+            alertas.push({
+                codigo: 'INCUMPLIMIENTO',
+                label: 'Incumplimiento',
+                tono: 'rojo_fuerte',
+                prioridad: 2
+            });
+        }
+
+        // Prioridad 3: Continúa con prórroga (sigue el mismo ciclo de alertas sobre el plazo prorrogado)
+        if (tieneProrroga) {
+            alertas.push({
+                codigo: 'CONTINUA_PRORROGA',
+                label: 'Continúa con prórroga',
+                tono: 'azul',
+                prioridad: 3
+            });
+        }
+
+        // Prioridad 4: Continúa con intimación (link de email cargado + prórroga)
         if (tieneEmail && tieneProrroga) {
-            alertas.push({ codigo: 'CONTINUA_INTIMACION', label: 'Continúa con intimación', tono: 'rojo', prioridad: 3 });
+            alertas.push({
+                codigo: 'CONTINUA_INTIMACION',
+                label: 'Continúa con intimación',
+                tono: 'rojo',
+                prioridad: 4
+            });
         }
 
-        // Prioridad 4: Enviar Email (faltan 7 días o menos)
-        if (diasRestantes !== null && diasRestantes <= 7) {
-            alertas.push({ codigo: 'ENVIAR_EMAIL', label: 'Enviar Email', tono: 'naranja', prioridad: 4 });
+        // Prioridad 5: Enviar Email (faltan 7 días o menos y aún no venció)
+        if (porVencerSieteDias) {
+            alertas.push({
+                codigo: 'ENVIAR_EMAIL',
+                label: 'Enviar Email',
+                tono: 'naranja',
+                prioridad: 5
+            });
         }
 
-        // Prioridad 5: Incompleto (hay renglones sin ingresar en la OC/OCA)
+        // Prioridad 6: Incompleto (hay renglones sin ingresar en la OC/OCA)
         if (renglonesPendientes > 0) {
-            alertas.push({ codigo: 'INCOMPLETO', label: 'Incompleto', tono: 'amarillo', prioridad: 5 });
+            alertas.push({
+                codigo: 'INCOMPLETO',
+                label: 'Incompleto',
+                tono: 'amarillo',
+                prioridad: 6
+            });
         }
 
-        // Prioridad 6: A Espera de finalizar (renglones completos y documentación de elevación con link, esperando link GDE)
+        // Prioridad 7: A Espera de finalizar (renglones completos y documentación de elevación con link, esperando link GDE)
         if (renglonesCompletos && tieneDocumentacionElevacion && !tieneGde) {
-            alertas.push({ codigo: 'ESPERA_FINALIZAR', label: 'A Espera de finalizar', tono: 'azul', prioridad: 6 });
+            alertas.push({
+                codigo: 'ESPERA_FINALIZAR',
+                label: 'A Espera de finalizar',
+                tono: 'azul',
+                prioridad: 7
+            });
         }
 
-        // Prioridad 7: Esperando SPR (OCA sin fecha de perfeccionamiento ni SPR)
+        // Prioridad 8: Esperando SPR (OCA sin fecha de perfeccionamiento ni SPR)
         if (tipoDoc === 'OCA' && !tienePerfeccionamiento && !tieneSpr) {
-            alertas.push({ codigo: 'ESPERANDO_SPR', label: 'Esperando SPR', tono: 'amarillo', prioridad: 7 });
+            alertas.push({
+                codigo: 'ESPERANDO_SPR',
+                label: 'Esperando SPR',
+                tono: 'amarillo',
+                prioridad: 8
+            });
         }
 
-        // Prioridad 8: Iniciado (fecha de perfeccionamiento puesta; OC sin exigir SPR o OCA con SPR)
+        // Prioridad 9: Iniciado (fecha de perfeccionamiento puesta; OC sin exigir SPR o OCA con SPR)
         if (tienePerfeccionamiento && (tipoDoc === 'OC' || (tipoDoc === 'OCA' && tieneSpr))) {
-            alertas.push({ codigo: 'INICIADO', label: 'Iniciado', tono: 'verde', prioridad: 8 });
+            alertas.push({
+                codigo: 'INICIADO',
+                label: 'Iniciado',
+                tono: 'verde',
+                prioridad: 9
+            });
         }
     }
 
@@ -173,6 +252,8 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
             totalSpr: Array.isArray(oc.solicitudesProvision) ? oc.solicitudesProvision.length : 0,
             tieneGde,
             tieneProrroga,
+            tieneNotifIncumplimiento,
+            plazoVencido,
             estaCompleta,
             fechaVencimiento,
             diasRestantes,

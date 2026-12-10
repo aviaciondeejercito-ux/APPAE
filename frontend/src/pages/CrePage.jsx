@@ -135,12 +135,20 @@ const normalizarOrdenCompra = (oc) => {
 const describirAlerta = (al, om) => {
     const dias = om?.diasRestantes;
     switch (al?.codigo) {
+        case 'NOTIF_INCUMPLIMIENTO':
+            return 'Notificación de incumplimiento cargada/efectuada.';
+        case 'INCUMPLIMIENTO':
+            return typeof dias === 'number' && dias < 0
+                ? `Plazo vencido hace ${Math.abs(dias)} días sin cierre completo.`
+                : 'Orden en situación de incumplimiento.';
+        case 'CONTINUA_INTIMACION':
+            return 'Tiene comunicaciones por email cargadas y prórroga vigente.';
         case 'ENVIAR_EMAIL':
             return typeof dias === 'number'
                 ? (dias < 0
                     ? `Plazo vencido hace ${Math.abs(dias)} días; revisar intimación o cierre.`
                     : `Quedan ${dias} días para el vencimiento; corresponde avisar.`)
-                : 'Próximo a vencer o vencido; corresponde notificar.';
+                : 'Próximo a vencer; corresponde notificar.';
         case 'INCOMPLETO':
             return `${om?.renglonesPendientes ?? 'Hay'} renglón(es) sin recepción completa.`;
         case 'CONTINUA_PRORROGA':
@@ -757,6 +765,8 @@ const CrePage = () => {
 
     const getEstiloAlerta = (tono) => {
         switch (tono) {
+            case 'negro':
+                return { backgroundColor: '#0f172a', color: '#ffffff', border: '1px solid #020617' };
             case 'rojo_fuerte':
                 return { backgroundColor: '#991b1b', color: '#ffffff', border: '1px solid #7f1d1d' };
             case 'rojo':
