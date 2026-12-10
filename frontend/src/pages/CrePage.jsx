@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import API from '../services/api';
 
 const RUBROS_CIERRE = [
@@ -65,11 +65,11 @@ const ESTADO_INICIAL_FORM = {
 const tieneUrl = (url) => Boolean(url && String(url).trim().length > 0);
 
 const formatearFechaCorta = (fechaValor) => {
-    if (!fechaValor) return '';
+    if (!fechaValor) return '—';
     const isoDia = String(fechaValor).substring(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDia)) {
         const d = new Date(fechaValor);
-        return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('es-AR');
+        return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('es-AR');
     }
     const d = new Date(`${isoDia}T12:00:00`);
     return Number.isNaN(d.getTime()) ? isoDia : d.toLocaleDateString('es-AR');
@@ -132,6 +132,32 @@ const normalizarOrdenCompra = (oc) => {
     };
 };
 
+const describirAlerta = (al, om) => {
+    const dias = om?.diasRestantes;
+    switch (al?.codigo) {
+        case 'ENVIAR_EMAIL':
+            return typeof dias === 'number'
+                ? (dias < 0
+                    ? `Plazo vencido hace ${Math.abs(dias)} días; revisar intimación o cierre.`
+                    : `Quedan ${dias} días para el vencimiento; corresponde avisar.`)
+                : 'Próximo a vencer o vencido; corresponde notificar.';
+        case 'INCOMPLETO':
+            return `${om?.renglonesPendientes ?? 'Hay'} renglón(es) sin recepción completa.`;
+        case 'CONTINUA_PRORROGA':
+            return 'Tramo extendido por prórroga; sigue las reglas normales de control.';
+        case 'ESPERA_FINALIZAR':
+            return 'Recepción completa y documentación elevada; falta link GDE.';
+        case 'ESPERANDO_SPR':
+            return 'OCA pendiente de perfeccionamiento o Solicitud de Provisión.';
+        case 'INICIADO':
+            return 'Orden activa dentro del plazo de ejecución.';
+        case 'COMPLETO':
+            return 'Recepción y documentación de cierre completas.';
+        default:
+            return om?.observacionAlerta || '';
+    }
+};
+
 const CrePage = () => {
     // Control de acceso y comisión activa ('CRE-A' | 'CRE-B' | null)
     const [comisionActiva, setComisionActiva] = useState(null);
@@ -140,17 +166,19 @@ const CrePage = () => {
     const [errorPin, setErrorPin] = useState('');
     const [verificandoPin, setVerificandoPin] = useState(false);
 
-    // Listado, expansión y búsqueda
+    // Listado, expansión y buscadores
     const [procesos, setProcesos] = useState([]);
     const [loading, setLoading] = useState(false);
-    const [busqueda, setBusqueda] = useState('');
+    const [busquedaProceso, setBusquedaProceso] = useState('');
+    const [busquedaOcImpresion, setBusquedaOcImpresion] = useState('');
+    const [ocSeleccionadaClave, setOcSeleccionadaClave] = useState('');
     const [procesosExpandidos, setProcesosExpandidos] = useState({});
 
     // Modal de Carga / Edición
     const [modalAbierto, setModalAbierto] = useState(false);
-    const [tabActiva, setTabActiva] = useState('PROCESO'); // PROCESO | ORDENES
+    const [tabActiva, setTabActiva] = useState('PROCESO');
     const [ocSeleccionadaIdx, setOcSeleccionadaIdx] = useState(0);
-    const [subTabOc, setSubTabOc] = useState('DATOS_SPR'); // DATOS_SPR | RENGLONES | CIERRE
+    const [subTabOc, setSubTabOc] = useState('DATOS_SPR');
     const [procesoEditandoId, setProcesoEditandoId] = useState(null);
     const [formData, setFormData] = useState(ESTADO_INICIAL_FORM);
     const [guardando, setGuardando] = useState(false);
@@ -191,7 +219,9 @@ const CrePage = () => {
     const cerrarSesionCre = () => {
         setComisionActiva(null);
         setProcesos([]);
-        setBusqueda('');
+        setBusquedaProceso('');
+        setBusquedaOcImpresion('');
+        setOcSeleccionadaClave('');
         setProcesosExpandidos({});
     };
 
@@ -225,7 +255,196 @@ const CrePage = () => {
         setProcesosExpandidos(prev => ({ ...prev, [id]: !prev[id] }));
     };
 
-    // --- 3. ABRIR MODAL (NUEVO / EDITAR / NUEVA OC EN PROCESO) ---
+    // --- LISTADO CONSOLIDADO DE OC / OCA PARA IMPRESIÓN PDF ---
+    const todasLasOrdenes = useMemo(() => {
+        const items = [];
+        procesos.forEach((p, pIdx) => {
+            (p.ordenesCompra || []).forEach((oc, ocIdx) => {
+                const clave = `${p._id || pIdx}__${oc._id || ocIdx}`;
+                const nroOc = oc.nroOrdenCompra || `Orden #${ocIdx + 1}`;
+                const sprTexto = (oc.solicitudesProvision || [])
+                    .map(s => s.nroSolicitudProvision)
+                    .filter(Boolean)
+                    .join(', ');
+                items.push({
+                    clave,
+                    proceso: p,
+                    oc,
+                    ocIdx,
+                    etiqueta: `${oc.tipoDocumento || 'OC'} ${nroOc} — Proc. ${p.nroProceso || 'S/N'}${oc.proveedor ? ` (${oc.proveedor})` : ''}`,
+                    busquedaTexto: `${p.nroProceso || ''} ${p.nroExpediente || ''} ${nroOc} ${oc.proveedor || ''} ${sprTexto}`.toLowerCase()
+                });
+            });
+        });
+        return items;
+    }, [procesos]);
+
+    const ordenesFiltradasParaImprimir = useMemo(() => {
+        const q = busquedaOcImpresion.trim().toLowerCase();
+        if (!q) return todasLasOrdenes;
+        return todasLasOrdenes.filter(item => item.busquedaTexto.includes(q));
+    }, [todasLasOrdenes, busquedaOcImpresion]);
+
+    const ordenSeleccionadaParaPdf = useMemo(() => {
+        if (!todasLasOrdenes.length) return null;
+        if (ocSeleccionadaClave) {
+            const encontrada = todasLasOrdenes.find(item => item.clave === ocSeleccionadaClave);
+            if (encontrada) return encontrada;
+        }
+        return ordenesFiltradasParaImprimir[0] || todasLasOrdenes[0];
+    }, [todasLasOrdenes, ordenesFiltradasParaImprimir, ocSeleccionadaClave]);
+
+    const handleImprimirPdfOrden = () => {
+        if (!ordenSeleccionadaParaPdf) {
+            alert('No hay ninguna OC / OCA seleccionada para imprimir.');
+            return;
+        }
+
+        const { proceso, oc } = ordenSeleccionadaParaPdf;
+        const om = oc.metricas || {};
+        const alertas = om.alertas || [];
+        const renglones = oc.renglones || [];
+        const sprLista = oc.solicitudesProvision || [];
+        const tieneProrroga = Boolean(oc.fechaProrrogaHasta) || Number(oc.prorrogaDias || 0) > 0;
+
+        const filasRenglonesHtml = renglones.length === 0
+            ? '<tr><td colspan="7" style="text-align:center;color:#64748b;padding:12px;">Sin renglones cargados en esta OC / OCA.</td></tr>'
+            : renglones.map((r, idx) => {
+                const cantTotal = Number(r.cantidad ?? 0);
+                const cantIng = r.ingresado
+                    ? (Number(r.cantidadIngresada ?? 0) > 0 ? Number(r.cantidadIngresada) : cantTotal)
+                    : Number(r.cantidadIngresada ?? 0);
+                const estaRecibido = Boolean(r.ingresado) || (cantTotal > 0 && cantIng >= cantTotal);
+                const estadoRecepcion = estaRecibido
+                    ? 'INGRESADO'
+                    : (cantIng > 0 ? 'PARCIAL' : 'PENDIENTE');
+                const bgEstado = estaRecibido
+                    ? 'background:#dcfce7;color:#166534;'
+                    : (cantIng > 0 ? 'background:#fef3c7;color:#92400e;' : 'background:#fee2e2;color:#991b1b;');
+
+                return `
+                    <tr>
+                        <td style="text-align:center;font-weight:bold;">${r.nroRenglon || idx + 1}</td>
+                        <td>${r.codigoItem || '—'}</td>
+                        <td>${r.descripcion || '—'}</td>
+                        <td style="text-align:right;">${cantTotal}</td>
+                        <td style="text-align:right;">${cantIng}</td>
+                        <td style="text-align:center;"><span style="display:inline-block;padding:2px 7px;border-radius:4px;font-size:10px;font-weight:bold;${bgEstado}">${estadoRecepcion}</span></td>
+                        <td>${r.observaciones || '—'}</td>
+                    </tr>
+                `;
+            }).join('');
+
+        const alertasHtml = alertas.length === 0
+            ? '<span style="color:#64748b;">Sin alertas activas</span>'
+            : alertas.map(a => {
+                const desc = describirAlerta(a, om);
+                return `<div style="margin-bottom:4px;"><strong>• ${a.label}</strong>${desc ? `: ${desc}` : ''}</div>`;
+            }).join('');
+
+        const cierreItemsHtml = [];
+        RUBROS_CIERRE.forEach(({ key, label }) => {
+            (oc.cierre?.[key] || []).forEach(item => {
+                if (item.fecha || item.detalle || item.linkDrive) {
+                    cierreItemsHtml.push(`
+                        <li>
+                            <strong>${label}</strong>
+                            ${item.fecha ? ` (${formatearFechaCorta(item.fecha)})` : ''}:
+                            ${item.detalle || 'Sin detalle'}
+                            ${item.linkDrive ? ` — <a href="${item.linkDrive}">Link Drive</a>` : ''}
+                        </li>
+                    `);
+                }
+            });
+        });
+
+        const ventanaImpresion = window.open('', '_blank', 'width=960,height=780');
+        if (!ventanaImpresion) {
+            alert('El navegador bloqueó la ventana emergente. Habilitá pop-ups para imprimir en PDF.');
+            return;
+        }
+
+        ventanaImpresion.document.write(`
+            <!DOCTYPE html>
+            <html lang="es">
+            <head>
+                <meta charset="utf-8" />
+                <title>Novedades ${oc.tipoDocumento || 'OC'} ${oc.nroOrdenCompra || ''}</title>
+                <style>
+                    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
+                    .header-box { border: 1px solid #cbd5e1; border-top: 5px solid #1b3a57; border-radius: 8px; padding: 14px 18px; background: #f8fafc; margin-bottom: 16px; }
+                    .title-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 10px; }
+                    .title-main { font-size: 18px; font-weight: bold; color: #1b3a57; }
+                    .meta-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 14px; font-size: 11px; }
+                    .prorroga-box { margin-top: 10px; padding: 7px 10px; border-radius: 6px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-weight: bold; }
+                    .estado-box { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #ffffff; border: 1px solid #cbd5e1; font-size: 11px; }
+                    h3 { margin: 16px 0 8px 0; font-size: 13px; color: #1b3a57; text-transform: uppercase; letter-spacing: 0.4px; }
+                    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+                    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; }
+                    th { background: #1b3a57; color: #ffffff; text-align: left; }
+                    ul { margin: 6px 0 0 18px; padding: 0; font-size: 11px; }
+                    li { margin-bottom: 4px; }
+                    .no-print { margin-bottom: 14px; text-align: right; }
+                    .btn-print { background: #1b3a57; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: bold; cursor: pointer; }
+                    @media print { .no-print { display: none; } body { margin: 10px; } }
+                </style>
+            </head>
+            <body>
+                <div class="no-print">
+                    <button class="btn-print" onclick="window.print()">🖨️ Imprimir / Guardar como PDF</button>
+                </div>
+
+                <div class="header-box">
+                    <div class="title-row">
+                        <div class="title-main">${comisionActiva} — ${oc.tipoDocumento || 'OC'} ${oc.nroOrdenCompra || 'S/N'}</div>
+                        <div style="font-size:11px;font-weight:bold;color:#475569;">Emitido: ${new Date().toLocaleDateString('es-AR')}</div>
+                    </div>
+                    <div class="meta-grid">
+                        <div><strong>Proceso:</strong> ${proceso.nroProceso || '—'}</div>
+                        <div><strong>Expediente:</strong> ${proceso.nroExpediente || '—'}</div>
+                        <div><strong>ME:</strong> ${proceso.nroMe || '—'}</div>
+                        <div><strong>Proveedor:</strong> ${oc.proveedor || '—'}</div>
+                        <div><strong>Perfeccionamiento:</strong> ${formatearFechaCorta(oc.fechaPerfeccionamiento)}</div>
+                        <div><strong>Inicio / Vencimiento:</strong> ${formatearFechaCorta(oc.fechaInicioContrato)} / ${om.fechaVencimiento ? formatearFechaCorta(om.fechaVencimiento) : '—'}</div>
+                    </div>
+                    ${tieneProrroga ? `<div class="prorroga-box">⚠️ CONTINÚA CON PRÓRROGA — Hasta el ${formatearFechaCorta(oc.fechaProrrogaHasta)}</div>` : ''}
+                    <div class="estado-box">
+                        <div style="margin-bottom:4px;">
+                            <strong>Estado y recepción general:</strong>
+                            ${om.renglonesIngresados ?? 0}/${om.totalRenglones ?? renglones.length} renglones ingresados
+                            ${!om.estaCompleta && om.diasRestantes !== null && om.diasRestantes !== undefined ? ` • Días restantes: <strong>${om.diasRestantes}</strong>` : ''}
+                        </div>
+                        <div><strong>Alertas / Novedades:</strong></div>
+                        ${alertasHtml}
+                        ${sprLista.length > 0 ? `<div style="margin-top:6px;"><strong>SPR:</strong> ${sprLista.map(s => `${s.nroSolicitudProvision || 'S/N'}${s.fecha ? ` (${formatearFechaCorta(s.fecha)})` : ''}`).join(' | ')}</div>` : ''}
+                    </div>
+                </div>
+
+                <h3>Detalle de Renglones y Estado de Recepción</h3>
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:65px;text-align:center;">Renglón</th>
+                            <th style="width:105px;">Código</th>
+                            <th>Descripción</th>
+                            <th style="width:65px;text-align:right;">Cant.</th>
+                            <th style="width:75px;text-align:right;">Ingresada</th>
+                            <th style="width:95px;text-align:center;">Recepción</th>
+                            <th>Observaciones</th>
+                        </tr>
+                    </thead>
+                    <tbody>${filasRenglonesHtml}</tbody>
+                </table>
+
+                <h3>Novedades, Cierre e Incumplimientos</h3>
+                ${cierreItemsHtml.length > 0 ? `<ul>${cierreItemsHtml.join('')}</ul>` : '<div style="font-size:11px;color:#64748b;">Sin movimientos de cierre o incumplimiento registrados.</div>'}
+            </body>
+            </html>
+        `);
+        ventanaImpresion.document.close();
+    };
+
+    // --- 3. ABRIR MODAL (NUEVO / EDITAR) ---
     const abrirModalNuevo = () => {
         setProcesoEditandoId(null);
         setFormData({
@@ -539,21 +758,21 @@ const CrePage = () => {
     const getEstiloAlerta = (tono) => {
         switch (tono) {
             case 'rojo_fuerte':
-                return { backgroundColor: '#991b1b', color: 'white' };
+                return { backgroundColor: '#991b1b', color: '#ffffff', border: '1px solid #7f1d1d' };
             case 'rojo':
-                return { backgroundColor: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5' };
+                return { backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fca5a5' };
             case 'naranja':
-                return { backgroundColor: '#ffedd5', color: '#9a3412', border: '1px solid #fdba74' };
+                return { backgroundColor: '#fff7ed', color: '#9a3412', border: '1px solid #fdba74' };
             case 'amarillo':
-                return { backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' };
+                return { backgroundColor: '#fffbeb', color: '#92400e', border: '1px solid #fcd34d' };
             case 'azul':
-                return { backgroundColor: '#dbeafe', color: '#1e40af', border: '1px solid #93c5fd' };
+                return { backgroundColor: '#eff6ff', color: '#1e40af', border: '1px solid #93c5fd' };
             case 'verde_fuerte':
-                return { backgroundColor: '#166534', color: 'white' };
+                return { backgroundColor: '#166534', color: '#ffffff', border: '1px solid #14532d' };
             case 'verde':
-                return { backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac' };
+                return { backgroundColor: '#f0fdf4', color: '#166534', border: '1px solid #86efac' };
             default:
-                return { backgroundColor: '#e2e8f0', color: '#334155' };
+                return { backgroundColor: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1' };
         }
     };
 
@@ -585,7 +804,7 @@ const CrePage = () => {
         if (chips.length === 0) return null;
 
         return (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
                 {chips.map((ch, i) => (
                     <a
                         key={i}
@@ -595,7 +814,7 @@ const CrePage = () => {
                         style={styles.hyperChip}
                         title={`Abrir ${ch.label}`}
                     >
-                        <span style={styles.hyperIcon}>🔗</span>
+                        <span>🔗</span>
                         <span>{ch.label}</span>
                     </a>
                 ))}
@@ -676,7 +895,7 @@ const CrePage = () => {
     }
 
     const procesosFiltrados = procesos.filter(p => {
-        const q = busqueda.toLowerCase();
+        const q = busquedaProceso.trim().toLowerCase();
         if (!q) return true;
         const matchProceso =
             (p.nroProceso || '').toLowerCase().includes(q) ||
@@ -700,30 +919,18 @@ const CrePage = () => {
     // =========================================================================
     return (
         <div style={styles.panelContainer}>
-            {/* BARRA SUPERIOR */}
+            {/* BARRA SUPERIOR COMPACTA */}
             <div style={styles.topBar}>
-                <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <span style={styles.comisionPill}>{comisionActiva}</span>
-                        <h2 style={{ margin: 0, color: '#1b3a57', fontSize: '20px' }}>
-                            Visor de Procesos de Compra (COMPRAR)
-                        </h2>
-                    </div>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-                        Estado general del proceso y detalle operativo por cada OC / OCA y Solicitud de Provisión (SPR).
-                    </p>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={styles.comisionPill}>{comisionActiva}</span>
+                    <h2 style={{ margin: 0, color: '#1b3a57', fontSize: '18px' }}>
+                        Control de Procesos y OC / OCA
+                    </h2>
                 </div>
 
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <input
-                        type="text"
-                        placeholder="🔍 Buscar proceso, OC/OCA, SPR..."
-                        value={busqueda}
-                        onChange={(e) => setBusqueda(e.target.value)}
-                        style={styles.searchInput}
-                    />
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <button onClick={abrirModalNuevo} style={styles.btnAgregarProceso}>
-                        + Agregar Proceso
+                        + Nuevo Proceso
                     </button>
                     <button onClick={cerrarSesionCre} style={styles.btnSalir}>
                         Cambiar CRE
@@ -731,15 +938,80 @@ const CrePage = () => {
                 </div>
             </div>
 
+            {/* BARRA DE HERRAMIENTAS: BUSCADOR DINÁMICO DE PROCESOS + IMPRESIÓN PDF POR OC/OCA */}
+            <div style={styles.toolbarGrid}>
+                <div style={styles.toolCard}>
+                    <label style={styles.toolLabel}>🔍 Buscador dinámico de Procesos</label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                            type="text"
+                            placeholder="Escribí Nro. Proceso, Exp., ME, detalle, OC o SPR..."
+                            value={busquedaProceso}
+                            onChange={(e) => setBusquedaProceso(e.target.value)}
+                            style={styles.inputCompacto}
+                        />
+                        {busquedaProceso && (
+                            <button
+                                type="button"
+                                onClick={() => setBusquedaProceso('')}
+                                style={styles.btnLimpiar}
+                                title="Limpiar filtro"
+                            >
+                                ✕
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                <div style={styles.toolCard}>
+                    <label style={styles.toolLabel}>🖨️ Imprimir Novedades de OC / OCA en PDF</label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <input
+                            type="text"
+                            placeholder="Filtrar OC / OCA o proveedor..."
+                            value={busquedaOcImpresion}
+                            onChange={(e) => {
+                                setBusquedaOcImpresion(e.target.value);
+                                setOcSeleccionadaClave('');
+                            }}
+                            style={{ ...styles.inputCompacto, flex: '1 1 160px' }}
+                        />
+                        <select
+                            value={ordenSeleccionadaParaPdf?.clave || ''}
+                            onChange={(e) => setOcSeleccionadaClave(e.target.value)}
+                            style={{ ...styles.inputCompacto, flex: '2 1 220px' }}
+                        >
+                            {ordenesFiltradasParaImprimir.length === 0 ? (
+                                <option value="">Sin OC / OCA coincidente</option>
+                            ) : (
+                                ordenesFiltradasParaImprimir.map(item => (
+                                    <option key={item.clave} value={item.clave}>
+                                        {item.etiqueta}
+                                    </option>
+                                ))
+                            )}
+                        </select>
+                        <button
+                            type="button"
+                            onClick={handleImprimirPdfOrden}
+                            disabled={!ordenSeleccionadaParaPdf}
+                            style={styles.btnPdf}
+                        >
+                            📄 Imprimir PDF
+                        </button>
+                    </div>
+                </div>
+            </div>
+
             {/* LISTADO / VISOR DE PROCESOS */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {loading ? (
-                    <div style={{ ...styles.tableCard, padding: '40px', textAlign: 'center', color: '#64748b' }}>
+                    <div style={{ ...styles.tableCard, padding: '32px', textAlign: 'center', color: '#64748b' }}>
                         Cargando procesos...
                     </div>
                 ) : procesosFiltrados.length === 0 ? (
-                    <div style={{ ...styles.tableCard, padding: '50px', textAlign: 'center', color: '#64748b' }}>
-                        No hay procesos cargados en <strong>{comisionActiva}</strong>. Haga clic en <strong>"+ Agregar Proceso"</strong> para iniciar uno.
+                    <div style={{ ...styles.tableCard, padding: '36px', textAlign: 'center', color: '#64748b' }}>
+                        No se encontraron procesos para el filtro actual en <strong>{comisionActiva}</strong>.
                     </div>
                 ) : (
                     procesosFiltrados.map((p) => {
@@ -774,18 +1046,23 @@ const CrePage = () => {
                             <div key={p._id} style={styles.procesoCard}>
                                 {/* CABECERA DEL PROCESO */}
                                 <div style={styles.procesoHeader}>
-                                    <div style={{ flex: 1, minWidth: '250px' }}>
+                                    <div style={{ flex: 1, minWidth: '240px' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                             <span style={styles.procesoTitle}>{p.nroProceso}</span>
                                             <span style={procesoCompleto ? styles.badgeVerde : styles.badgeAmarillo}>
-                                                Proceso: {procesoCompleto ? 'Completo' : 'Incompleto'}
+                                                {procesoCompleto ? 'Completo' : 'Incompleto'}
                                             </span>
                                             <span style={styles.badgeNeutro}>
                                                 {ordenes.length} {ordenes.length === 1 ? 'OC/OCA' : 'OC/OCA'}
                                             </span>
                                             {m.totalSpr > 0 && (
                                                 <span style={styles.badgeNeutro}>
-                                                    {m.totalSpr} {m.totalSpr === 1 ? 'SPR' : 'SPR'}
+                                                    {m.totalSpr} SPR
+                                                </span>
+                                            )}
+                                            {m.totalRenglones > 0 && (
+                                                <span style={styles.badgeNeutro}>
+                                                    Renglones: {m.renglonesIngresados}/{m.totalRenglones}
                                                 </span>
                                             )}
                                         </div>
@@ -793,22 +1070,19 @@ const CrePage = () => {
                                         <div style={{ display: 'flex', gap: '12px', marginTop: '4px', fontSize: '11px', color: '#64748b', flexWrap: 'wrap' }}>
                                             {p.nroExpediente && <span>Exp: <strong>{p.nroExpediente}</strong></span>}
                                             {p.nroMe && <span>ME: <strong>{p.nroMe}</strong></span>}
-                                            {m.totalRenglones > 0 && (
-                                                <span>Renglones: <strong>{m.renglonesIngresados}/{m.totalRenglones}</strong></span>
-                                            )}
                                         </div>
 
                                         {p.detalle && (
-                                            <div style={{ fontSize: '12px', color: '#1e293b', marginTop: '6px' }}>
+                                            <div style={{ fontSize: '12px', color: '#1e293b', marginTop: '4px' }}>
                                                 {p.detalle}
                                             </div>
                                         )}
 
                                         {docBaseChips.length > 0 && (
-                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
+                                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
                                                 {docBaseChips.map((ch, idx) => (
                                                     <a key={idx} href={ch.url} target="_blank" rel="noreferrer" style={styles.hyperChip}>
-                                                        <span style={styles.hyperIcon}>🔗</span>
+                                                        <span>🔗</span>
                                                         <span>{ch.label}</span>
                                                     </a>
                                                 ))}
@@ -816,34 +1090,21 @@ const CrePage = () => {
                                         )}
                                     </div>
 
-                                    {/* ACCIONES DEL PROCESO */}
-                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                    {/* ACCIONES DEL PROCESO (SIN DUPLICADOS) */}
+                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0 }}>
                                         <button
                                             type="button"
                                             onClick={() => toggleExpandirProceso(p._id)}
                                             style={styles.btnToggleOc}
                                         >
-                                            {estaExpandido ? '▲ Ocultar OC/OCA' : `▼ Ver OC/OCA (${ordenes.length})`}
+                                            {estaExpandido ? '▲ Ocultar OC/OCA' : `▼ OC/OCA (${ordenes.length})`}
                                         </button>
                                         <button
                                             type="button"
                                             onClick={() => abrirModalEditar(p, 'PROCESO')}
                                             style={styles.btnAccionEditar}
                                         >
-                                            ✏️ Editar Proceso
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                const copia = {
-                                                    ...p,
-                                                    ordenesCompra: [...ordenes, crearOcVacia(ordenes.length + 1)]
-                                                };
-                                                abrirModalEditar(copia, 'ORDENES', ordenes.length, 'DATOS_SPR');
-                                            }}
-                                            style={styles.btnAccionNuevaOc}
-                                        >
-                                            + OC/OCA
+                                            ✏️ Editar
                                         </button>
                                         <button
                                             type="button"
@@ -860,8 +1121,8 @@ const CrePage = () => {
                                 {estaExpandido && (
                                     <div style={styles.ocListContainer}>
                                         {ordenes.length === 0 ? (
-                                            <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
-                                                Este proceso aún no tiene Órdenes de Compra (OC / OCA) cargadas. Use <strong>"+ OC/OCA"</strong> para agregar una.
+                                            <div style={{ padding: '12px', textAlign: 'center', fontSize: '12px', color: '#64748b' }}>
+                                                Sin Órdenes de Compra cargadas. Abrí <strong>Editar</strong> para agregar una OC/OCA.
                                             </div>
                                         ) : (
                                             ordenes.map((oc, ocIdx) => {
@@ -870,11 +1131,12 @@ const CrePage = () => {
                                                 const ocCompleta = !!om.estaCompleta;
                                                 const sprLista = oc.solicitudesProvision || [];
                                                 const tieneProrroga = Boolean(oc.fechaProrrogaHasta) || Number(oc.prorrogaDias || 0) > 0;
+                                                const claveItem = `${p._id || ''}__${oc._id || ocIdx}`;
 
                                                 return (
                                                     <div key={ocIdx} style={styles.ocCard}>
-                                                        <div style={styles.ocCardTop}>
-                                                            <div style={{ flex: 1 }}>
+                                                        <div style={styles.ocCardGrid}>
+                                                            <div style={{ minWidth: 0 }}>
                                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                                                     <span style={styles.ocTipoBadge}>
                                                                         {oc.tipoDocumento || 'OC'}
@@ -889,20 +1151,17 @@ const CrePage = () => {
                                                                     )}
                                                                 </div>
 
-                                                                {/* CARTEL VISIBLE DE CONTINÚA CON PRÓRROGA */}
                                                                 {tieneProrroga && (
                                                                     <div style={styles.bannerProrroga}>
                                                                         <span>⚠️ CONTINÚA CON PRÓRROGA</span>
                                                                         {oc.fechaProrrogaHasta && (
-                                                                            <span>
-                                                                                — Vigente hasta el <strong>{formatearFechaCorta(oc.fechaProrrogaHasta)}</strong>
-                                                                            </span>
+                                                                            <span>— Hasta el <strong>{formatearFechaCorta(oc.fechaProrrogaHasta)}</strong></span>
                                                                         )}
                                                                     </div>
                                                                 )}
 
                                                                 {sprLista.length > 0 && (
-                                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
                                                                         {sprLista.map((s, sIdx) => (
                                                                             <span key={sIdx} style={styles.sprTag}>
                                                                                 SPR: <strong>{s.nroSolicitudProvision || `#${sIdx + 1}`}</strong>
@@ -922,13 +1181,13 @@ const CrePage = () => {
                                                                         </span>
                                                                     )}
                                                                     {!ocCompleta && om.diasRestantes !== null && om.diasRestantes !== undefined && (
-                                                                        <span style={{ marginLeft: '12px', fontWeight: 'bold', color: '#334155' }}>
+                                                                        <span style={{ marginLeft: '10px', fontWeight: 'bold', color: '#334155' }}>
                                                                             • Restan: {om.diasRestantes} días
                                                                         </span>
                                                                     )}
                                                                     {!ocCompleta && om.fechaVencimiento && (
-                                                                        <span style={{ marginLeft: '8px', color: '#64748b' }}>
-                                                                            (Vence: {new Date(om.fechaVencimiento).toLocaleDateString('es-AR')})
+                                                                        <span style={{ marginLeft: '6px', color: '#64748b' }}>
+                                                                            (Vence: {formatearFechaCorta(om.fechaVencimiento)})
                                                                         </span>
                                                                     )}
                                                                 </div>
@@ -936,42 +1195,41 @@ const CrePage = () => {
                                                                 {renderHipervinculosOc(oc)}
                                                             </div>
 
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end', minWidth: '150px' }}>
+                                                            {/* ALERTAS CLARAS CON EXPLICACIÓN + ACCIÓN RÁPIDA PDF */}
+                                                            <div style={styles.ocAlertasCol}>
                                                                 {alertasOc.length === 0 ? (
-                                                                    <span style={styles.badgeGris}>Sin alerta</span>
+                                                                    <div style={styles.alertaCardGris}>
+                                                                        <div style={styles.alertaTitulo}>Sin alerta</div>
+                                                                        <div style={styles.alertaDesc}>Sin condiciones de aviso activas.</div>
+                                                                    </div>
                                                                 ) : (
-                                                                    alertasOc.map((al, aIdx) => (
-                                                                        <span
-                                                                            key={aIdx}
-                                                                            style={{
-                                                                                padding: '3px 8px',
-                                                                                borderRadius: '5px',
-                                                                                fontSize: '10px',
-                                                                                fontWeight: 'bold',
-                                                                                ...getEstiloAlerta(al.tono)
-                                                                            }}
-                                                                        >
-                                                                            {al.label}
-                                                                        </span>
-                                                                    ))
+                                                                    alertasOc.map((al, aIdx) => {
+                                                                        const desc = describirAlerta(al, om);
+                                                                        return (
+                                                                            <div
+                                                                                key={aIdx}
+                                                                                style={{
+                                                                                    ...styles.alertaCard,
+                                                                                    ...getEstiloAlerta(al.tono)
+                                                                                }}
+                                                                            >
+                                                                                <div style={styles.alertaTitulo}>{al.label}</div>
+                                                                                {desc && <div style={styles.alertaDesc}>{desc}</div>}
+                                                                            </div>
+                                                                        );
+                                                                    })
                                                                 )}
 
-                                                                <div style={{ display: 'flex', gap: '5px', marginTop: '6px' }}>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => abrirModalEditar(p, 'ORDENES', ocIdx, 'DATOS_SPR')}
-                                                                        style={styles.btnMiniEditarOc}
-                                                                    >
-                                                                        Gestionar OC/OCA
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => abrirModalEditar(p, 'ORDENES', ocIdx, 'CIERRE')}
-                                                                        style={styles.btnMiniCierreOc}
-                                                                    >
-                                                                        Cierre / Links
-                                                                    </button>
-                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setOcSeleccionadaClave(claveItem);
+                                                                        handleImprimirPdfOrden();
+                                                                    }}
+                                                                    style={styles.btnMiniPdf}
+                                                                >
+                                                                    📄 PDF de esta OC/OCA
+                                                                </button>
                                                             </div>
                                                         </div>
                                                     </div>
@@ -1524,36 +1782,45 @@ const CrePage = () => {
 };
 
 const styles = {
-    gateContainer: { minHeight: 'calc(100vh - 65px)', backgroundColor: '#f1f5f9', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '30px' },
-    gateHeader: { textAlign: 'center', marginBottom: '35px' },
+    gateContainer: { minHeight: 'calc(100vh - 65px)', backgroundColor: '#f1f5f9', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px' },
+    gateHeader: { textAlign: 'center', marginBottom: '28px' },
     gateTitle: { margin: 0, fontSize: '24px', color: '#1b3a57', fontWeight: 'bold', letterSpacing: '0.5px' },
     gateSubtitle: { margin: '6px 0 0 0', fontSize: '14px', color: '#64748b' },
-    cardsGrid: { display: 'flex', gap: '35px', flexWrap: 'wrap', justifyContent: 'center' },
-    bigSquareCard: { width: '280px', height: '280px', backgroundColor: 'white', borderRadius: '16px', borderTop: '6px solid #1b3a57', boxShadow: '0 10px 25px rgba(0,0,0,0.08)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '25px', cursor: 'pointer', transition: 'transform 0.2s ease', textAlign: 'center' },
-    squareBadge: { backgroundColor: '#e2e8f0', color: '#1b3a57', fontSize: '11px', fontWeight: 'bold', padding: '4px 12px', borderRadius: '20px', marginBottom: '15px' },
-    squareTitle: { fontSize: '36px', fontWeight: '900', color: '#1b3a57', marginBottom: '10px' },
-    squareDesc: { fontSize: '13px', color: '#64748b', lineHeight: '1.4', marginBottom: '22px' },
+    cardsGrid: { display: 'flex', gap: '28px', flexWrap: 'wrap', justifyContent: 'center' },
+    bigSquareCard: { width: '270px', height: '270px', backgroundColor: 'white', borderRadius: '16px', borderTop: '6px solid #1b3a57', boxShadow: '0 10px 25px rgba(0,0,0,0.08)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '24px', cursor: 'pointer', transition: 'transform 0.2s ease', textAlign: 'center' },
+    squareBadge: { backgroundColor: '#e2e8f0', color: '#1b3a57', fontSize: '11px', fontWeight: 'bold', padding: '4px 12px', borderRadius: '20px', marginBottom: '14px' },
+    squareTitle: { fontSize: '34px', fontWeight: '900', color: '#1b3a57', marginBottom: '8px' },
+    squareDesc: { fontSize: '13px', color: '#64748b', lineHeight: '1.4', marginBottom: '20px' },
     squareAction: { fontSize: '12px', fontWeight: 'bold', color: '#0284c7', backgroundColor: '#f0f9ff', padding: '8px 16px', borderRadius: '8px' },
 
-    pinModal: { backgroundColor: 'white', padding: '28px', borderRadius: '12px', width: '340px', textAlign: 'center', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' },
+    pinModal: { backgroundColor: 'white', padding: '26px', borderRadius: '12px', width: '340px', textAlign: 'center', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' },
     pinInput: { width: '100%', padding: '12px', fontSize: '24px', letterSpacing: '8px', textAlign: 'center', border: '2px solid #cbd5e1', borderRadius: '8px', boxSizing: 'border-box' },
     pinError: { color: '#dc2626', fontSize: '12px', fontWeight: 'bold', marginTop: '8px' },
 
-    panelContainer: { padding: '25px', backgroundColor: '#f1f5f9', minHeight: 'calc(100vh - 65px)' },
-    topBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px', backgroundColor: 'white', padding: '16px 20px', borderRadius: '10px', marginBottom: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' },
-    comisionPill: { backgroundColor: '#1b3a57', color: 'white', fontWeight: 'bold', fontSize: '13px', padding: '4px 10px', borderRadius: '6px' },
-    searchInput: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', width: '250px' },
-    btnAgregarProceso: { backgroundColor: '#16a34a', color: 'white', border: 'none', padding: '9px 16px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
-    btnSalir: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', padding: '9px 14px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
+    panelContainer: { padding: '18px 22px', backgroundColor: '#f1f5f9', minHeight: 'calc(100vh - 65px)' },
+    topBar: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', backgroundColor: 'white', padding: '12px 16px', borderRadius: '10px', marginBottom: '10px', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' },
+    comisionPill: { backgroundColor: '#1b3a57', color: 'white', fontWeight: 'bold', fontSize: '12px', padding: '4px 10px', borderRadius: '6px' },
+
+    toolbarGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '10px', marginBottom: '12px' },
+    toolCard: { backgroundColor: 'white', borderRadius: '10px', padding: '10px 14px', border: '1px solid #e2e8f0', boxShadow: '0 1px 2px rgba(0,0,0,0.04)' },
+    toolLabel: { display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#1b3a57', marginBottom: '6px' },
+    inputCompacto: { flex: 1, padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box', minWidth: 0 },
+    btnLimpiar: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', borderRadius: '6px', padding: '0 10px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
+    btnPdf: { backgroundColor: '#1b3a57', color: 'white', border: 'none', borderRadius: '6px', padding: '7px 12px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
+
+    btnAgregarProceso: { backgroundColor: '#16a34a', color: 'white', border: 'none', padding: '8px 14px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
+    btnSalir: { backgroundColor: '#e2e8f0', color: '#334155', border: 'none', padding: '8px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' },
 
     tableCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 6px rgba(0,0,0,0.05)' },
-    procesoCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 2px 6px rgba(0,0,0,0.06)', border: '1px solid #e2e8f0', overflow: 'hidden' },
-    procesoHeader: { padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', backgroundColor: '#ffffff' },
-    procesoTitle: { fontSize: '16px', fontWeight: '900', color: '#1b3a57' },
+    procesoCard: { backgroundColor: 'white', borderRadius: '10px', boxShadow: '0 1px 4px rgba(0,0,0,0.06)', border: '1px solid #e2e8f0', overflow: 'hidden' },
+    procesoHeader: { padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', backgroundColor: '#ffffff' },
+    procesoTitle: { fontSize: '15px', fontWeight: '900', color: '#1b3a57' },
 
-    ocListContainer: { backgroundColor: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '14px 20px', display: 'flex', flexDirection: 'column', gap: '10px' },
-    ocCard: { backgroundColor: 'white', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px 16px' },
-    ocCardTop: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '14px', flexWrap: 'wrap' },
+    ocListContainer: { backgroundColor: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '8px' },
+    ocCard: { backgroundColor: 'white', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '10px 14px' },
+    ocCardGrid: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(240px, 1fr)', gap: '14px', alignItems: 'start' },
+    ocAlertasCol: { display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'stretch' },
+
     ocTipoBadge: { backgroundColor: '#1b3a57', color: 'white', fontSize: '10px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '4px' },
     sprTag: { backgroundColor: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', fontSize: '11px', padding: '2px 7px', borderRadius: '4px' },
 
@@ -1566,27 +1833,28 @@ const styles = {
         border: '1px solid #f59e0b',
         borderLeft: '4px solid #d97706',
         color: '#92400e',
-        padding: '6px 10px',
+        padding: '5px 9px',
         borderRadius: '6px',
         fontSize: '11px',
         fontWeight: 'bold',
-        marginTop: '8px'
+        marginTop: '6px'
     },
 
-    hyperChip: { display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', textDecoration: 'none', fontWeight: 'bold' },
-    hyperIcon: { fontSize: '12px' },
+    alertaCard: { borderRadius: '6px', padding: '6px 9px' },
+    alertaCardGris: { borderRadius: '6px', padding: '6px 9px', backgroundColor: '#f8fafc', color: '#64748b', border: '1px solid #e2e8f0' },
+    alertaTitulo: { fontSize: '11px', fontWeight: 'bold', lineHeight: 1.25 },
+    alertaDesc: { fontSize: '10px', lineHeight: 1.3, marginTop: '2px', opacity: 0.92 },
 
-    badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeNeutro: { backgroundColor: '#e2e8f0', color: '#334155', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '3px 8px', borderRadius: '6px', fontSize: '10px', fontWeight: 'bold' },
+    hyperChip: { display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '2px 8px', borderRadius: '999px', fontSize: '11px', textDecoration: 'none', fontWeight: 'bold' },
+
+    badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
+    badgeNeutro: { backgroundColor: '#e2e8f0', color: '#334155', padding: '2px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
 
     btnToggleOc: { backgroundColor: '#f1f5f9', color: '#1b3a57', border: '1px solid #cbd5e1', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
     btnAccionEditar: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
-    btnAccionNuevaOc: { backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
     btnAccionBorrar: { backgroundColor: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '6px 8px', borderRadius: '6px', fontSize: '11px', cursor: 'pointer' },
-    btnMiniEditarOc: { backgroundColor: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd', padding: '4px 8px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold', cursor: 'pointer' },
-    btnMiniCierreOc: { backgroundColor: '#f3e8ff', color: '#6b21a8', border: '1px solid #e9d5ff', padding: '4px 8px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold', cursor: 'pointer' },
+    btnMiniPdf: { backgroundColor: '#f8fafc', color: '#1b3a57', border: '1px solid #cbd5e1', padding: '5px 8px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold', cursor: 'pointer', textAlign: 'center' },
 
     modalBackdrop: { position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '15px' },
     modalLarge: { backgroundColor: 'white', borderRadius: '12px', width: '100%', maxWidth: '920px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' },
