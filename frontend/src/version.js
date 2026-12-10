@@ -1,2 +1,2 @@
 // Archivo generado automáticamente en cada deploy
-export const APP_VERSION = '1.20261210.1052';
+export const APP_VERSION = '1.20261210.1324';
