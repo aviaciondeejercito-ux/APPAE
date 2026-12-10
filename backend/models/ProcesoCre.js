@@ -62,7 +62,7 @@ const OrdenCompraCreSchema = new mongoose.Schema({
         default: []
     },
 
-    // Plazos, perfeccionamiento y prórroga propios de esta OC / OCA
+    // Plazos, perfeccionamiento y prórroga ("hasta" una fecha) propios de esta OC / OCA
     fechaPerfeccionamiento: {
         type: Date,
         default: null
@@ -75,6 +75,11 @@ const OrdenCompraCreSchema = new mongoose.Schema({
         type: Number,
         default: null
     },
+    fechaProrrogaHasta: {
+        type: Date,
+        default: null
+    },
+    // Campo legado opcional por compatibilidad con registros anteriores
     prorrogaDias: {
         type: Number,
         default: 0

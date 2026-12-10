@@ -34,7 +34,7 @@ const tieneAlgunaSprCargada = (oc) => {
 };
 
 /**
- * Helper: Calcula métricas, plazos, prórroga, renglones y alertas de una OC / OCA individual
+ * Helper: Calcula métricas, plazos, prórroga ("hasta" una fecha), renglones y alertas de una OC / OCA
  */
 const calcularMetricasOrdenCompra = (ocDoc) => {
     const oc = ocDoc.toObject ? ocDoc.toObject() : { ...ocDoc };
@@ -50,23 +50,22 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
     const renglonesPendientes = totalRenglones - renglonesIngresados;
     const renglonesCompletos = totalRenglones > 0 && renglonesPendientes === 0;
 
-    // 2. Plazo, prórroga y días restantes de la OC / OCA
+    // 2. Plazo, prórroga ("hasta" una fecha) y días restantes de la OC / OCA
     let fechaVencimiento = null;
     let diasRestantes = null;
 
     const fechaBase = oc.fechaInicioContrato || oc.fechaPerfeccionamiento;
-    const prorroga = Number(oc.prorrogaDias || 0);
-    const duracionTotal = (oc.diasDuracion !== null && oc.diasDuracion !== undefined && oc.diasDuracion !== '')
-        ? Number(oc.diasDuracion) + prorroga
+    const duracion = (oc.diasDuracion !== null && oc.diasDuracion !== undefined && oc.diasDuracion !== '')
+        ? Number(oc.diasDuracion)
         : null;
 
-    if (fechaBase && duracionTotal !== null) {
+    if (fechaBase && duracion !== null) {
         const inicio = new Date(fechaBase);
         const venc = new Date(inicio);
 
         if (oc.tipoDias === 'HABILES') {
             let agregados = 0;
-            while (agregados < duracionTotal) {
+            while (agregados < duracion) {
                 venc.setDate(venc.getDate() + 1);
                 const diaSemana = venc.getDay(); // 0 = Domingo, 6 = Sábado
                 if (diaSemana !== 0 && diaSemana !== 6) {
@@ -74,19 +73,29 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
                 }
             }
         } else {
-            venc.setDate(venc.getDate() + duracionTotal);
+            venc.setDate(venc.getDate() + duracion);
         }
 
         fechaVencimiento = venc;
+    }
 
+    // Si se cargó prórroga "hasta" una fecha, ese es el vencimiento vigente
+    const tieneFechaProrroga = Boolean(oc.fechaProrrogaHasta);
+    if (tieneFechaProrroga) {
+        fechaVencimiento = new Date(oc.fechaProrrogaHasta);
+    }
+
+    if (fechaVencimiento) {
         const hoy = new Date();
         hoy.setHours(0, 0, 0, 0);
-        const vencNormalizado = new Date(venc);
+        const vencNormalizado = new Date(fechaVencimiento);
         vencNormalizado.setHours(0, 0, 0, 0);
 
         const diffMs = vencNormalizado - hoy;
         diasRestantes = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
     }
+
+    const tieneProrroga = tieneFechaProrroga || Number(oc.prorrogaDias || 0) > 0;
 
     // 3. Condiciones de estado y alertas (siempre validando links donde corresponde)
     const tipoDoc = (oc.tipoDocumento || 'OC').toUpperCase();
@@ -97,7 +106,6 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
     const tieneActaIncumplimiento = tieneAlgunLinkCargado(cierre.actaIncumplimiento);
     const tieneNotifIncumplimiento = tieneAlgunLinkCargado(cierre.notificacionIncumplimiento);
     const tieneEmail = tieneAlgunLinkCargado(cierre.comunicacionesEmail);
-    const tieneProrroga = prorroga > 0;
     const tieneGde = tieneAlgunLinkCargado(cierre.gde);
 
     const tieneDocumentacionElevacion =
@@ -164,6 +172,7 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
             renglonesCompletos,
             totalSpr: Array.isArray(oc.solicitudesProvision) ? oc.solicitudesProvision.length : 0,
             tieneGde,
+            tieneProrroga,
             estaCompleta,
             fechaVencimiento,
             diasRestantes,
@@ -179,7 +188,35 @@ const calcularMetricasOrdenCompra = (ocDoc) => {
 const calcularMetricasProceso = (procesoDoc) => {
     const p = procesoDoc.toObject ? procesoDoc.toObject() : { ...procesoDoc };
 
-    const ordenesRaw = Array.isArray(p.ordenesCompra) ? p.ordenesCompra : [];
+    let ordenesRaw = Array.isArray(p.ordenesCompra) ? [...p.ordenesCompra] : [];
+
+    // Compatibilidad con estructura anterior si ordenesCompra está vacío pero había campos en la raíz
+    const tieneDatosRaizViejos =
+        p.nroOrdenCompra ||
+        p.nroSolicitudProvision ||
+        p.fechaPerfeccionamiento ||
+        p.fechaInicioContrato ||
+        (Array.isArray(p.renglones) && p.renglones.length > 0) ||
+        (p.cierre && Object.values(p.cierre).some(v => Array.isArray(v) ? v.length > 0 : Boolean(v?.linkDrive || v?.detalle)));
+
+    if (ordenesRaw.length === 0 && tieneDatosRaizViejos) {
+        ordenesRaw = [{
+            tipoDocumento: p.tipoDocumento || 'OC',
+            nroOrdenCompra: p.nroOrdenCompra || '',
+            solicitudesProvision: p.nroSolicitudProvision
+                ? [{ nroSolicitudProvision: p.nroSolicitudProvision, fecha: null, detalle: '', linkDrive: '' }]
+                : [],
+            fechaPerfeccionamiento: p.fechaPerfeccionamiento || null,
+            fechaInicioContrato: p.fechaInicioContrato || null,
+            diasDuracion: p.diasDuracion ?? null,
+            fechaProrrogaHasta: p.fechaProrrogaHasta || null,
+            prorrogaDias: p.prorrogaDias ?? 0,
+            tipoDias: p.tipoDias || 'CORRIDOS',
+            renglones: p.renglones || [],
+            cierre: p.cierre || {}
+        }];
+    }
+
     const ordenesCalculadas = ordenesRaw.map(calcularMetricasOrdenCompra);
 
     const totalOrdenes = ordenesCalculadas.length;
@@ -196,7 +233,6 @@ const calcularMetricasProceso = (procesoDoc) => {
     const renglonesPendientes = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.renglonesPendientes, 0);
     const totalSpr = ordenesCalculadas.reduce((acc, oc) => acc + oc.metricas.totalSpr, 0);
 
-    // Recolectar alertas de las OC/OCA ordenadas por prioridad para resumen rápido si se necesita
     const alertasConsolidado = [];
     ordenesCalculadas.forEach(oc => {
         (oc.metricas.alertas || []).forEach(al => {

@@ -34,7 +34,7 @@ const crearOcVacia = (indice = 1) => ({
     fechaPerfeccionamiento: '',
     fechaInicioContrato: '',
     diasDuracion: '',
-    prorrogaDias: 0,
+    fechaProrrogaHasta: '',
     tipoDias: 'CORRIDOS',
     renglones: [
         {
@@ -63,6 +63,17 @@ const ESTADO_INICIAL_FORM = {
 };
 
 const tieneUrl = (url) => Boolean(url && String(url).trim().length > 0);
+
+const formatearFechaCorta = (fechaValor) => {
+    if (!fechaValor) return '';
+    const isoDia = String(fechaValor).substring(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDia)) {
+        const d = new Date(fechaValor);
+        return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('es-AR');
+    }
+    const d = new Date(`${isoDia}T12:00:00`);
+    return Number.isNaN(d.getTime()) ? isoDia : d.toLocaleDateString('es-AR');
+};
 
 const normalizarListaRubro = (valor) => {
     if (Array.isArray(valor)) {
@@ -113,6 +124,7 @@ const normalizarOrdenCompra = (oc) => {
         fechaPerfeccionamiento: oc?.fechaPerfeccionamiento ? String(oc.fechaPerfeccionamiento).substring(0, 10) : '',
         fechaInicioContrato: oc?.fechaInicioContrato ? String(oc.fechaInicioContrato).substring(0, 10) : '',
         diasDuracion: oc?.diasDuracion !== null && oc?.diasDuracion !== undefined ? oc.diasDuracion : '',
+        fechaProrrogaHasta: oc?.fechaProrrogaHasta ? String(oc.fechaProrrogaHasta).substring(0, 10) : '',
         prorrogaDias: oc?.prorrogaDias !== null && oc?.prorrogaDias !== undefined ? oc.prorrogaDias : 0,
         tipoDias: oc?.tipoDias || 'CORRIDOS',
         renglones: Array.isArray(oc?.renglones) ? oc.renglones : [],
@@ -196,7 +208,6 @@ const CrePage = () => {
             const res = await API.get(`/cre/${comisionActiva}`);
             const lista = Array.isArray(res.data) ? res.data : [];
             setProcesos(lista);
-            // Expandir automáticamente si hay pocos procesos
             if (lista.length <= 3) {
                 const exp = {};
                 lista.forEach(p => { exp[p._id] = true; });
@@ -229,9 +240,36 @@ const CrePage = () => {
 
     const abrirModalEditar = (proceso, tabInicial = 'PROCESO', ocIdx = 0, subTab = 'DATOS_SPR') => {
         setProcesoEditandoId(proceso._id);
-        const ordenesNorm = Array.isArray(proceso.ordenesCompra) && proceso.ordenesCompra.length > 0
-            ? proceso.ordenesCompra.map(normalizarOrdenCompra)
-            : [];
+
+        let ordenesBase = Array.isArray(proceso.ordenesCompra) ? proceso.ordenesCompra : [];
+
+        const tieneDatosRaizViejos =
+            proceso.nroOrdenCompra ||
+            proceso.nroSolicitudProvision ||
+            proceso.fechaPerfeccionamiento ||
+            proceso.fechaInicioContrato ||
+            (Array.isArray(proceso.renglones) && proceso.renglones.length > 0) ||
+            (proceso.cierre && Object.values(proceso.cierre).some(v => Array.isArray(v) ? v.length > 0 : Boolean(v?.linkDrive || v?.detalle)));
+
+        if (ordenesBase.length === 0 && tieneDatosRaizViejos) {
+            ordenesBase = [{
+                tipoDocumento: proceso.tipoDocumento || 'OC',
+                nroOrdenCompra: proceso.nroOrdenCompra || '',
+                solicitudesProvision: proceso.nroSolicitudProvision
+                    ? [{ nroSolicitudProvision: proceso.nroSolicitudProvision, fecha: '', detalle: '', linkDrive: '' }]
+                    : [],
+                fechaPerfeccionamiento: proceso.fechaPerfeccionamiento || '',
+                fechaInicioContrato: proceso.fechaInicioContrato || '',
+                diasDuracion: proceso.diasDuracion ?? '',
+                fechaProrrogaHasta: proceso.fechaProrrogaHasta || '',
+                prorrogaDias: proceso.prorrogaDias ?? 0,
+                tipoDias: proceso.tipoDias || 'CORRIDOS',
+                renglones: proceso.renglones || [],
+                cierre: proceso.cierre || crearCierreVacio()
+            }];
+        }
+
+        const ordenesNorm = ordenesBase.map(normalizarOrdenCompra);
 
         setFormData({
             nroProceso: proceso.nroProceso || '',
@@ -301,7 +339,7 @@ const CrePage = () => {
                     fechaPerfeccionamiento: oc.fechaPerfeccionamiento || null,
                     fechaInicioContrato: oc.fechaInicioContrato || null,
                     diasDuracion: oc.diasDuracion === '' ? null : Number(oc.diasDuracion),
-                    prorrogaDias: oc.prorrogaDias === '' ? 0 : Number(oc.prorrogaDias),
+                    fechaProrrogaHasta: oc.fechaProrrogaHasta || null,
                     cierre: cierreLimpio
                 };
             });
@@ -519,7 +557,6 @@ const CrePage = () => {
         }
     };
 
-    // Helper para renderizar únicamente chips de hipervínculo con URL cargada
     const renderHipervinculosOc = (oc) => {
         const chips = [];
 
@@ -638,7 +675,6 @@ const CrePage = () => {
         );
     }
 
-    // Búsqueda sobre procesos, expedientes, detalles y OC/OCA/SPR internas
     const procesosFiltrados = procesos.filter(p => {
         const q = busqueda.toLowerCase();
         if (!q) return true;
@@ -768,7 +804,6 @@ const CrePage = () => {
                                             </div>
                                         )}
 
-                                        {/* HIPERVÍNCULOS DE DOCUMENTACIÓN BASE DEL PROCESO (SOLO SI TIENEN URL) */}
                                         {docBaseChips.length > 0 && (
                                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '8px' }}>
                                                 {docBaseChips.map((ch, idx) => (
@@ -834,6 +869,7 @@ const CrePage = () => {
                                                 const alertasOc = om.alertas || [];
                                                 const ocCompleta = !!om.estaCompleta;
                                                 const sprLista = oc.solicitudesProvision || [];
+                                                const tieneProrroga = Boolean(oc.fechaProrrogaHasta) || Number(oc.prorrogaDias || 0) > 0;
 
                                                 return (
                                                     <div key={ocIdx} style={styles.ocCard}>
@@ -851,16 +887,22 @@ const CrePage = () => {
                                                                             — {oc.proveedor}
                                                                         </span>
                                                                     )}
-                                                                    {Number(oc.prorrogaDias || 0) > 0 && (
-                                                                        <span style={styles.badgeProrroga}>
-                                                                            Prórroga: +{oc.prorrogaDias}d
-                                                                        </span>
-                                                                    )}
                                                                 </div>
 
-                                                                {/* SPR DE ESTA OC / OCA */}
+                                                                {/* CARTEL VISIBLE DE CONTINÚA CON PRÓRROGA */}
+                                                                {tieneProrroga && (
+                                                                    <div style={styles.bannerProrroga}>
+                                                                        <span>⚠️ CONTINÚA CON PRÓRROGA</span>
+                                                                        {oc.fechaProrrogaHasta && (
+                                                                            <span>
+                                                                                — Vigente hasta el <strong>{formatearFechaCorta(oc.fechaProrrogaHasta)}</strong>
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+
                                                                 {sprLista.length > 0 && (
-                                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
                                                                         {sprLista.map((s, sIdx) => (
                                                                             <span key={sIdx} style={styles.sprTag}>
                                                                                 SPR: <strong>{s.nroSolicitudProvision || `#${sIdx + 1}`}</strong>
@@ -870,7 +912,6 @@ const CrePage = () => {
                                                                     </div>
                                                                 )}
 
-                                                                {/* RENGLONES RESUMEN DE ESTA OC / OCA */}
                                                                 <div style={{ marginTop: '6px', fontSize: '11px', color: '#475569' }}>
                                                                     {om.totalRenglones === 0 ? (
                                                                         <span>Sin renglones cargados</span>
@@ -892,11 +933,9 @@ const CrePage = () => {
                                                                     )}
                                                                 </div>
 
-                                                                {/* BOTONES CON ÍCONO DE HIPERVÍNCULO SOLO DE LO QUE ESTÁ CARGADO */}
                                                                 {renderHipervinculosOc(oc)}
                                                             </div>
 
-                                                            {/* ALERTAS DE ESTA OC / OCA EN ORDEN DE PRIORIDAD */}
                                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end', minWidth: '150px' }}>
                                                                 {alertasOc.length === 0 ? (
                                                                     <span style={styles.badgeGris}>Sin alerta</span>
@@ -960,7 +999,6 @@ const CrePage = () => {
                             <button onClick={() => setModalAbierto(false)} style={styles.btnCerrarX}>✕</button>
                         </div>
 
-                        {/* PESTAÑAS PRINCIPALES */}
                         <div style={styles.tabsBar}>
                             <button
                                 type="button"
@@ -979,7 +1017,6 @@ const CrePage = () => {
                         </div>
 
                         <form onSubmit={handleGuardarProceso} style={styles.modalBody}>
-                            {/* TAB 1: DATOS GENERALES DEL PROCESO */}
                             {tabActiva === 'PROCESO' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                                     <div style={styles.grid3}>
@@ -1025,7 +1062,6 @@ const CrePage = () => {
                                         />
                                     </div>
 
-                                    {/* DOCUMENTACIÓN BASE */}
                                     <div style={styles.sectionBox}>
                                         <div style={styles.sectionTitle}>🔗 Documentación Base del Proceso (Drive)</div>
                                         <div style={styles.grid2}>
@@ -1103,10 +1139,8 @@ const CrePage = () => {
                                 </div>
                             )}
 
-                            {/* TAB 2: MÚLTIPLES OC / OCA Y SUS SPR */}
                             {tabActiva === 'ORDENES' && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                    {/* SELECTOR DE OC / OCA */}
                                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                                         {formData.ordenesCompra.map((oc, idx) => {
                                             const activa = idx === ocSeleccionadaIdx;
@@ -1166,7 +1200,6 @@ const CrePage = () => {
                                                 </button>
                                             </div>
 
-                                            {/* SUB-TAB 2A: DATOS DE OC/OCA, PLAZOS Y MÚLTIPLES SPR */}
                                             {subTabOc === 'DATOS_SPR' && (
                                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                                     <div style={styles.grid3}>
@@ -1247,18 +1280,16 @@ const CrePage = () => {
                                                             />
                                                         </div>
                                                         <div>
-                                                            <label style={styles.label}>Prórroga (días)</label>
+                                                            <label style={styles.label}>Prórroga hasta (Fecha)</label>
                                                             <input
-                                                                type="number"
-                                                                min="0"
-                                                                value={ocActual.prorrogaDias ?? 0}
-                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'prorrogaDias', e.target.value)}
+                                                                type="date"
+                                                                value={ocActual.fechaProrrogaHasta || ''}
+                                                                onChange={(e) => actualizarCampoOc(ocSeleccionadaIdx, 'fechaProrrogaHasta', e.target.value)}
                                                                 style={styles.input}
                                                             />
                                                         </div>
                                                     </div>
 
-                                                    {/* MÚLTIPLES SOLICITUDES DE PROVISIÓN (SPR) */}
                                                     <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '10px' }}>
                                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                                                             <span style={styles.label}>Solicitudes de Provisión (SPR) en esta OC/OCA</span>
@@ -1311,7 +1342,6 @@ const CrePage = () => {
                                                 </div>
                                             )}
 
-                                            {/* SUB-TAB 2B: RENGLONES DE LA OC / OCA */}
                                             {subTabOc === 'RENGLONES' && (
                                                 <div>
                                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
@@ -1402,7 +1432,6 @@ const CrePage = () => {
                                                 </div>
                                             )}
 
-                                            {/* SUB-TAB 2C: ELEVACIÓN, CIERRE E INCUMPLIMIENTOS (MÚLTIPLES CARGAS POR DÍA) */}
                                             {subTabOc === 'CIERRE' && (
                                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                                     {['CIERRE', 'INCUMPLIMIENTO'].map(grupo => (
@@ -1528,13 +1557,28 @@ const styles = {
     ocTipoBadge: { backgroundColor: '#1b3a57', color: 'white', fontSize: '10px', fontWeight: 'bold', padding: '2px 7px', borderRadius: '4px' },
     sprTag: { backgroundColor: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', fontSize: '11px', padding: '2px 7px', borderRadius: '4px' },
 
+    bannerProrroga: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        flexWrap: 'wrap',
+        backgroundColor: '#fffbeb',
+        border: '1px solid #f59e0b',
+        borderLeft: '4px solid #d97706',
+        color: '#92400e',
+        padding: '6px 10px',
+        borderRadius: '6px',
+        fontSize: '11px',
+        fontWeight: 'bold',
+        marginTop: '8px'
+    },
+
     hyperChip: { display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '3px 9px', borderRadius: '999px', fontSize: '11px', textDecoration: 'none', fontWeight: 'bold' },
     hyperIcon: { fontSize: '12px' },
 
     badgeVerde: { backgroundColor: '#dcfce7', color: '#166534', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeAmarillo: { backgroundColor: '#fef3c7', color: '#92400e', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
     badgeNeutro: { backgroundColor: '#e2e8f0', color: '#334155', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold' },
-    badgeProrroga: { backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d', padding: '2px 7px', borderRadius: '5px', fontSize: '10px', fontWeight: 'bold' },
     badgeGris: { backgroundColor: '#f1f5f9', color: '#64748b', padding: '3px 8px', borderRadius: '6px', fontSize: '10px', fontWeight: 'bold' },
 
     btnToggleOc: { backgroundColor: '#f1f5f9', color: '#1b3a57', border: '1px solid #cbd5e1', padding: '6px 10px', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', cursor: 'pointer' },
